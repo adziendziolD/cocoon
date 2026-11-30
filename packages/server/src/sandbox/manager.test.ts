@@ -19,6 +19,32 @@ function setup(records: SandboxRecord[], state: (handle: string) => Promise<Runt
   return { manager, saved };
 }
 
+describe('SandboxManager.stop', () => {
+  it('runs the stopping hooks before the driver stops the sandbox', async () => {
+    const order: string[] = [];
+    const record = sandbox('a');
+    const store = { sandbox: () => record, putSandbox: vi.fn() } as unknown as Store;
+    const driver = { stop: async () => void order.push('driver.stop') } as unknown as SandboxDriver;
+    const manager = new SandboxManager({} as SettingsService, {} as SecretsService, driver, store, { publish: vi.fn() } as unknown as EventBus, {} as EgressManager);
+    manager.addHooks({ stopping: async (r) => void order.push(`stopping ${r.id} ${r.status}`) });
+    await manager.stop('a');
+    expect(order).toEqual(['stopping a running', 'driver.stop']);
+    expect(record.status).toBe('stopped');
+  });
+
+  it('runs the started hooks again when the driver fails to stop it (sidecars come back)', async () => {
+    const order: string[] = [];
+    const record = sandbox('a');
+    const store = { sandbox: () => record, putSandbox: vi.fn() } as unknown as Store;
+    const driver = { stop: async () => Promise.reject(new Error('daemon 500')) } as unknown as SandboxDriver;
+    const manager = new SandboxManager({} as SettingsService, {} as SecretsService, driver, store, { publish: vi.fn() } as unknown as EventBus, {} as EgressManager);
+    manager.addHooks({ stopping: async () => void order.push('stopping'), started: async () => void order.push('started') });
+    await expect(manager.stop('a')).rejects.toThrow('daemon 500');
+    expect(order).toEqual(['stopping', 'started']);
+    expect(record.status).toBe('running');
+  });
+});
+
 describe('SandboxManager.reconcile', () => {
   it('takes the state the driver reports and the address of running egress sandboxes', async () => {
     const records = [sandbox('a', { network: 'egress' }), sandbox('b'), sandbox('c', { handle: undefined })];

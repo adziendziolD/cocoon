@@ -1,6 +1,6 @@
 import { useCallback, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import type { Agent } from '@cocoon/protocol';
+import { joinCommand, type Agent } from '@cocoon/protocol';
 import { ArrowRightLeft, Bot, Check, CircleStop, Hand, MessageSquare, Play, RefreshCw, Send, Info, X } from 'lucide-react';
 import { qk } from '../api/keys';
 import { useAgent, useSandbox, useSettings } from '../api/queries';
@@ -22,7 +22,6 @@ import type { TerminalState } from '../components/Terminal';
 import { useLanguage, useT, type MessageKey } from '../i18n';
 import { cn } from '../lib/cn';
 import { formatDateTime, formatRelative } from '../lib/format';
-import { joinCommand } from '../lib/shellwords';
 import { agentStatusMeta } from '../lib/status';
 
 const QUICK_KEYS: Array<{ label: MessageKey | string; keys: string[]; title: MessageKey }> = [

@@ -167,7 +167,7 @@ Agenten als Gemini CLI (z. B. Pi) bzw. Claude Code, da deren Base-URL-Verhalten 
 **Isolation der Dienste:** Jeder verwaltete Dienst (`cocoon-svc-<id>`) hängt in einem eigenen internen Netz `cocoon-svc-<id>-net`
 (Alias = Dienst-ID), dem nur Sandboxes beitreten, die den Dienst haben (`attach`/`detach`/`started`, Start des Dienstes). Alte
 Dienst-Container wechseln beim nächsten Start vom gemeinsamen `cocoon-internal` ins eigene Netz (erst Dienst und Sandboxes verbinden,
-dann das alte Netz verlassen). Mock-Dienste (WireMock, Mailpit) werden nur dann an einen Workspace gebunden, wenn `services.add` eine `workspaceId` bekommt
+dann das alte Netz verlassen). Mock-Dienste (WireMock, Mailpit) und eigene Container werden nur dann an einen Workspace gebunden, wenn `services.add` eine `workspaceId` bekommt
 (`ServiceRecord.workspaceId`; nur per API/CLI, `cocoon services add wiremock --workspace <id>`, die Einstellungsseite sendet keine).
 Es gibt keine implizite Bindung. Ein gebundener Dienst lässt nur Sandboxes dieses Workspaces zu (`attach` lehnt andere ab, `attach: 'all'`
 überspringt sie, `link` verbindet sie nie mit dem Dienst-Netz); `ServiceInfo.workspaceId` zeigt die Bindung. Eine Bindung an einen nicht mehr
@@ -178,6 +178,47 @@ hat, auch workspaceübergreifend. Workspace-Trennung für Mock-Dienste ist damit
 Offen: Alle Sandboxes teilen weiter `cocoon-internal` (Egress-Proxy, Port-Gateway). Sandboxes erreichen dort die Ports anderer Sandboxes
 und die TCP-Relays externer Dienste. Ein Netz je Sandbox oder Workspace würde Proxy, Gateway, Relay-Bind und alle Dienste dynamisch an
 jedes Netz hängen und wurde ohne echte Docker-Tests nicht umgesetzt.
+
+**Eigene Container (`kind: container`):** Scope `server` läuft wie die übrigen verwalteten Dienste (`cocoon-svc-<id>`, eigenes Netz,
+Port auf `127.0.0.1`, Idle-Pause). Bereit ist er, wenn der `readyCommand` per `exec` mit 0 endet, sonst wenn eine Verbindung auf den
+veröffentlichten Port offen bleibt. Scope `sandbox` startet je Sandbox einen Sidecar `cocoon-svc-<id>-<sandbox>` mit
+`NetworkMode: container:<sandbox>` (`services/sidecars.ts`): gleicher Netz-Namespace, also `localhost`, IP und Egress der Sandbox, aber
+eigene PID-, IPC- und Dateisysteme. Docker lehnt in diesem Modus veröffentlichte Ports, Aliasse und Hostname ab. Der Sidecar hat
+`RestartPolicy: no`, weil er ohne den Namespace der Sandbox nicht starten kann; cocoond startet ihn nach der Sandbox.
+- Lebenszyklus über die Sandbox-Hooks: `created`/`started` starten die Sidecars im Hintergrund (höchstens 3 gleichzeitig,
+  `sandbox.create` wartet nicht), `stopping` (vor `driver.stop`) stoppt sie (scheitert `driver.stop`, holen die
+  `started`-Hooks sie zurück), `deleting` entfernt alle Sidecars dieser Instanz mit dem Label
+  `cocoon.service-sandbox=<sandbox>` samt Volume, unabhängig von der Zuordnung (Podman entfernt keine Sandbox mit abhängigen Containern).
+  Ein explizites `services.attach` wartet auf das Ergebnis und erstellt einen schon angehängten Sidecar neu (Retry).
+- `ensure` läuft je (Dienst, Sandbox) unter einer Promise-Kette als Lock. Gesund heißt: läuft, `StartedAt` ≥ `StartedAt` der Sandbox
+  (sonst hängt er an einem alten Namespace) und das Label `cocoon.config` passt zum Hash aus Image, Einstellungen und Speicher.
+  Sonst wird er neu erstellt, nach jedem Sandbox-Start also immer. Unmittelbar vor `start` prüft `ensure` erneut `wanted()` (Dienst an,
+  Sandbox läuft, angehängt, nicht in `closing`) und den Zustand der Sandbox, damit Podman keine gestoppte Sandbox als Abhängigkeit
+  mitstartet. Fehlt das Image (z. B. nach einem Prune), wird es gezogen.
+- Vor dem Erstellen: Sperren in `sidecarBlocked()` (Netz `none`, Runtime außer runc, crun und `io.containerd.runc.*` – der Sidecar
+  läuft unter der Standard-Runtime, gVisor/Kata haben ein eigenes Netz –, Port-Konflikt mit anderen Sidecars der Sandbox,
+  Workspace-Bindung) und eine Port-Prüfung in der Sandbox (`/proc/net/tcp`). Dateien packt `tar` als Sandbox-User in der Sandbox (nur, was
+  dieser User lesen darf; der Daemon löst keinen Pfad auf, den der Agent kontrolliert); der Strom geht per `putArchive` in den Sidecar.
+  Über 100 MB (`du --apparent-size`, dünnbesetzte Dateien in voller Größe) wird vorher abgelehnt; der Strom wird nach 200 MB
+  abgebrochen (Puffer für tar-Header, fängt nach der Prüfung gewachsene Dateien ab). Bereit: `readyCommand` im Sidecar,
+  sonst `/proc/net/tcp` aus der Sandbox, höchstens 120 s. Scheitert das Kopieren, beendet sich der Sidecar oder wird er nicht
+  bereit, wird er entfernt (das Volume bleibt) und der Fehler gespeichert, bei einem beendeten Sidecar mit den letzten 20 Log-Zeilen
+  (Werte aus `container.env` ab 4 Zeichen als `***` maskiert, auch bei Scope `server`).
+  Ist der Docker-Daemon beim Fehler nicht erreichbar (`ping`), wird kein Fehler gespeichert: Das Paar bleibt gesund, und der nächste
+  Tick versucht es erneut, sobald Docker wieder läuft.
+- Abgleich: Beim Start von cocoond versucht `services.start()` alle Paare erneut (auch fehlerhafte) und räumt verwaiste Sidecars auf
+  (Labels `cocoon.service-sandbox` und `cocoon.instance`, Paar ist keine aktuelle Zuordnung). Der Idle-Tick (höchstens alle 60 s) heilt
+  abgestürzte oder veraltete Sidecars und räumt ebenfalls auf; fehlerhafte Paare versucht er nicht erneut, das tun nur
+  `services.attach`, der Sandbox-Start und der cocoond-Start. `closing: Set<sandboxId>` verhindert, dass ein Tick zwischen
+  `stopping`/`deleting` und dem Driver-Aufruf neu erstellt. Detach und Delete entfernen erst die Zuordnung, dann den Container.
+- Härtung beider Scopes: `CapDrop: ALL` plus `CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `SETUID`, `SETGID`, `KILL`, `NET_BIND_SERVICE`
+  (für Entrypoints mit gosu/su-exec), `no-new-privileges`, `PidsLimit: 1024`, Speicher standardmäßig 1024 MiB. Über kopierte Dateien
+  kann Code aus der Sandbox im Sidecar laufen, dort ggf. als root.
+- Env: `COCOON_<ID>_URL` ist `localhost:<port>` (Scope `sandbox`) bzw. `<id>:<port>`, dazu `sandboxEnv` (ohne `COCOON_*` und
+  `*_PROXY`). In `agents/manager.ts` folgt die Dienst-Env direkt auf die injizierte Env, Profil, Secrets und Provider-Verdrahtung gewinnen.
+  `container.env` sehen Mitglieder nur mit leeren Werten (`auth/access.ts`). `services.update` schreibt bei geänderten
+  Container-Einstellungen oder Label `services.env` und die Agent-Notizen aller angehängten Sandboxes neu; laufende Agents behalten
+  ihre Env bis zum Neustart.
 
 **GitHub-Token bei Push/Clone (gehärtet):** `git push`, Klonen und Skill-Installation laufen per `exec` als Agent-User, der Token steht
 dabei im Env des Kommandos. `githubAuthEnv()` (`sandbox/git-auth.ts`) schaltet dafür einen gehärteten Modus ein: `GIT_CONFIG_GLOBAL=/dev/null`,
@@ -267,6 +308,10 @@ löscht – nie über Kommandozeilen.
 - Store wird atomar geschrieben; `reconcile()` gleicht beim Start mit Docker ab (Status, IPs).
 - Container: `RestartPolicy: unless-stopped`; Agenten in tmux ⇒ ein Neustart von cocoond beendet keine Agenten.
 - Stoppen einer Sandbox / Host-Reboot beendet tmux und damit laufende Agenten (→ `exited`); Dateien bleiben erhalten.
+- Gemeinsame Dienste und eigene Container: keine eigene Persistenz außer dem Dienst-Datensatz (`container` mit den Einstellungen).
+  Die Zuordnung steht in `services`/`serviceDbs[id]` der Sandbox; bei Containern mit Scope `sandbox` ist `serviceDbs[id]` nur die
+  Markierung, `serviceDbs[id].error` der letzte Fehler des Sidecars (`ServiceInfo.failing` listet diese Sandboxes). Alte `state.json`
+  ohne diese Felder laden unverändert.
 - Ersteinrichtung im Hintergrund: internes Netz + Proxy (Image wird bei Bedarf gebaut), Sandbox-Image wird beim ersten Start automatisch gebaut.
 
 ## 9. Code-Struktur
@@ -291,6 +336,9 @@ packages/server     cocoond
   src/agents/tmux.ts        tmux-Kommandos und Snapshot-Parser
   src/tasks.ts              Aufgaben-Engine (Lebenszyklus, Workflows, Reviews, Auto-Run, Berichte geplanter Läufe)
   src/schedules.ts          Geplante Agenten (fällige Termine → Aufgaben, Überlappung, Nachholen, Aufräumen)
+  src/services/manager.ts   Gemeinsame Dienste: Container, Zuordnung zu Sandboxes, Env, Idle-Pause
+  src/services/engines.ts   Je Art: Container-Spezifikation, Zugänge anlegen/löschen, Verbindungs-Env
+  src/services/sidecars.ts  Eigene Container pro Sandbox (Netz-Namespace der Sandbox, Dateien, Bereitschaft, Aufräumen)
 packages/web        Management-UI (React, Vite, Tailwind, xterm.js)
 packages/cli        cocoon – Remote-CLI + typisierter Client
 images/sandbox      Basis-Image (Node, Git, tmux, Claude Code, Codex)

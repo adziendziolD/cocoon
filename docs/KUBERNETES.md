@@ -79,7 +79,7 @@ covered by the tests.
 | Images | built locally | pulled by the nodes; "build" in the UI reports an error |
 | Process limit (`pids`) | enforced | ignored (a kubelet setting, not per pod); CPU and memory are enforced |
 | Root in the sandbox for CoCoon's setup | yes | no: everything runs as user 1000, images must have that user with home `/home/agent` |
-| Shared ports, managed services (databases) | yes | not yet; previews work |
+| Shared ports, managed services (databases, mocks) and custom containers | yes | not yet; previews work |
 
 ## Things to know before production
 

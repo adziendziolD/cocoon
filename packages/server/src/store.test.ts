@@ -14,6 +14,19 @@ afterEach(() => {
 });
 
 
+describe('Store: older state files', () => {
+  it('loads services without container settings and sandboxes without a runtime unchanged', () => {
+    const service = { id: 'postgres', kind: 'postgres', mode: 'managed', attach: 'all', image: 'docker.io/library/postgres:17-alpine', adminPassword: 'pw', createdAt: '2026-01-01T00:00:00Z' };
+    const sandbox = { id: 'sb_1', name: 'one', status: 'stopped', network: 'egress', proxyToken: 't', services: ['postgres'], serviceDbs: { postgres: { name: 'sb_1', password: 'x' } } };
+    writeFileSync(join(dir, 'state.json'), JSON.stringify({ sandboxes: { sb_1: sandbox }, services: { postgres: service }, retainedServices: { old: { id: 'old', kind: 'mysql', adminPassword: 'a', removedAt: '' } } }));
+    const store = new Store(dir);
+    expect(store.service('postgres')).toEqual(service);
+    expect(store.service('postgres')!.container).toBeUndefined();
+    expect(store.sandbox('sb_1')).toEqual(sandbox);
+    expect(store.retainedService('old')).toEqual({ id: 'old', kind: 'mysql', adminPassword: 'a', removedAt: '' });
+  });
+});
+
 describe('Store: persistence', () => {
   it('starts empty without a state file', () => {
     expect(new Store(dir).sandboxes()).toEqual([]);

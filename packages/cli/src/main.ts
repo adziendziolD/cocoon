@@ -2,10 +2,11 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { Command, Option } from 'commander';
 import type { Agent, AgentStatus, EnvScopeInfo, Sandbox, UpdateStatus, UpdateTarget } from '@cocoon/protocol';
-import { SCHEDULE_TEMPLATES, trimTrailing } from '@cocoon/protocol';
+import { SCHEDULE_TEMPLATES, SERVICE_PRESETS, trimTrailing } from '@cocoon/protocol';
 import { attach } from './attach.ts';
 import { CocoonApiError, CocoonClient } from './client.ts';
 import { parseAssignments, readStdin, scopeFrom } from './env.ts';
+import { containerParams } from './services.ts';
 
 const program = new Command('cocoon')
   .description('Control a CoCoon server (cocoond)')
@@ -461,42 +462,99 @@ providers.command('rm <id>').action(async (id) => {
   delete all[id];
   print(await c.call('settings.update', { providers: all }).then(() => ({ ok: true })));
 });
-const services = program.command('services').description('shared services for all sandboxes (databases, mocks)');
+const services = program.command('services').description('shared services for all sandboxes (databases, mocks, custom containers)');
 services.command('ls').action(async () => {
   const all = await client().call('services.list');
   print(all, () =>
-    console.table(all.map((s) => ({ id: s.id, kind: s.kind, mode: s.mode, status: s.status, version: s.version ?? '', attach: s.attach, workspace: s.workspaceId ?? '', sandboxes: s.sandboxes.length, error: s.error ?? '' }))),
+    console.table(
+      all.map((s) => ({
+        id: s.id,
+        kind: s.kind,
+        mode: s.mode,
+        scope: s.container?.scope ?? '',
+        status: s.status,
+        version: s.version ?? '',
+        attach: s.attach,
+        workspace: s.workspaceId ?? '',
+        sandboxes: s.sandboxes.length,
+        error: s.error ?? '',
+      })),
+    ),
   );
 });
-services
-  .command('add <kind>')
-  .description('add a service (kind: postgres | mysql | mongodb | redis | wiremock | mailpit); default: started by CoCoon')
-  .option('--id <id>')
-  .option('--image <image>', 'container image (managed)')
-  .option('--external <host:port>', 'connect to an existing server instead')
-  .option('--admin-user <user>')
-  .option('--admin-password <password>')
-  .option('--tls')
-  .option('--manual', 'do not attach to every sandbox automatically')
-  .option('--workspace <id>', 'wiremock | mailpit only: bind the service to this workspace (default: usable by every sandbox)')
-  .action(async (kind, o) => {
-    const [host, port] = o.external ? String(o.external).split(/:(?=\d+$)/) : [];
-    print(
-      await client().call('services.add', {
-        kind,
-        id: o.id,
-        mode: o.external ? 'external' : 'managed',
-        image: o.image,
-        host,
-        port: port ? Number(port) : undefined,
-        adminUser: o.adminUser,
-        adminPassword: o.adminPassword,
-        tls: o.tls,
-        attach: o.manual ? 'manual' : 'all',
-        workspaceId: o.workspace,
-      }),
-    );
-  });
+/** Flags shared by `services add` and `services update` (kind container). */
+const containerOptions = (cmd: Command) =>
+  cmd
+    .addOption(new Option('--scope <scope>', 'container: one for all sandboxes (server) or one per sandbox, on its localhost (sandbox)').choices(['server', 'sandbox']))
+    .option('--port <n>', 'container: main port', Number)
+    .option('--extra-port <n>', 'container: another port (repeatable)', (v: string, p: number[] = []) => [...p, Number(v)])
+    .option('--env <KEY=VALUE>', 'container: environment variable (repeatable)', collectRepo)
+    .option('--sandbox-env <KEY=VALUE>', 'container: environment variable for sandboxes that use it (repeatable)', collectRepo)
+    .option('--entrypoint <cmd>', 'container: entrypoint ("" = the image\'s own)')
+    .option('--cmd <cmd>', 'container: command ("" = the image\'s own)')
+    .option('--ready-cmd <cmd>', 'container: readiness check, exit 0 = ready (default: the main port listens)')
+    .option('--data <path>', 'container: folder kept on a volume')
+    .option('--copy <from:to>', 'container, scope sandbox: copy a sandbox folder into the container before every start (repeatable)', collectRepo)
+    .option('--memory <mb>', 'memory limit in MB', Number)
+    .option('--manual', 'only sandboxes that select the service get it (default for containers with scope sandbox)')
+    .addOption(new Option('--attach-all', 'every sandbox gets the service (default for all other services)').conflicts('manual'));
+const attachMode = (o: { manual?: boolean; attachAll?: boolean }) => (o.manual ? 'manual' : o.attachAll ? 'all' : undefined);
+containerOptions(
+  services
+    .command('add <kind>')
+    .description('add a service (kind: postgres | mysql | mongodb | redis | wiremock | mailpit | container); default: started by CoCoon')
+    .option('--id <id>', 'service id (default: from the kind or preset)')
+    .addOption(new Option('--preset <name>', 'container: prefill from a preset').choices(Object.keys(SERVICE_PRESETS)))
+    .option('--image <image>', 'container image (managed)')
+    .option('--external <host:port>', 'connect to an existing server instead')
+    .option('--admin-user <user>')
+    .option('--admin-password <password>')
+    .option('--tls')
+    .option('--workspace <id>', 'mock services and containers only: bind the service to this workspace (default: usable by every sandbox)'),
+).action(async (kind, o) => {
+  const [host, port] = o.external ? String(o.external).split(/:(?=\d+$)/) : [];
+  const params = containerParams(kind, o);
+  print(
+    await client().call('services.add', {
+      kind,
+      id: o.id ?? o.preset,
+      // The preset label only fits the preset's own id (as in the web UI).
+      label: o.preset && (o.id ?? o.preset) === o.preset ? SERVICE_PRESETS[o.preset]?.label : undefined,
+      mode: o.external ? 'external' : 'managed',
+      image: o.image ?? params.image,
+      memoryMb: o.memory,
+      host,
+      port: port ? Number(port) : undefined,
+      adminUser: o.adminUser,
+      adminPassword: o.adminPassword,
+      tls: o.tls,
+      attach: attachMode(o),
+      container: params.container,
+      workspaceId: o.workspace,
+    }),
+  );
+});
+containerOptions(
+  services
+    .command('update <id>')
+    .description('change a service; image, memory and container flags: kind container only (env flags add to the current env)')
+    .option('--label <label>')
+    .option('--image <image>', 'container image'),
+).action(async (id, o) => {
+  const c = client();
+  const current = (await c.call('services.list')).find((s) => s.id === id);
+  if (!current) throw new Error(`unknown service "${id}"`);
+  print(
+    await c.call('services.update', {
+      serviceId: id,
+      label: o.label,
+      attach: attachMode(o),
+      image: o.image,
+      memoryMb: o.memory,
+      container: containerParams(current.kind, o, current.container).container,
+    }),
+  );
+});
 services
   .command('rm <id>')
   .option('--delete-data', 'also delete the data volume')

@@ -7,7 +7,7 @@ import type { SandboxManager } from '../sandbox/manager.ts';
 import type { SandboxRecord, SandboxServiceDb, ServiceRecord, Store } from '../store.ts';
 import { DockerDriver } from '../sandbox/docker.ts';
 import { ENGINES } from './engines.ts';
-import { sandboxDbName, ServiceManager, SERVICES_ENV_FILE } from './manager.ts';
+import { holdsConnection, sandboxDbName, ServiceManager, SERVICES_ENV_FILE } from './manager.ts';
 
 describe('sandboxDbName', () => {
   it('lower-cases and replaces everything outside [a-z0-9_]', () => {
@@ -314,5 +314,153 @@ describe('ServiceManager: removing a service but keeping its data', () => {
     await manager.remove('postgres', false);
     await manager.add({ kind: 'mysql', mode: 'managed', id: 'postgres', attachExisting: false } as never);
     expect(services.get('postgres')!.adminPassword).not.toBe(retained.get('postgres')!.adminPassword);
+  });
+});
+
+describe('ServiceManager: custom containers', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  const container = (id: string, scope: 'server' | 'sandbox', extra: Partial<ServiceRecord['container']> = {}): ServiceRecord =>
+    service(id, 'container', { adminPassword: undefined, image: `docker.io/library/${id}:1`, container: { scope, port: 5000, ...extra } });
+
+  /** Same as managed() above, but sandboxes can be passed in. */
+  function withDocker(services: ServiceRecord[] = []) {
+    const byId = new Map(services.map((s) => [s.id, s]));
+    const retained = new Map<string, unknown>();
+    const store = {
+      services: () => [...byId.values()],
+      service: (id: string) => byId.get(id),
+      putService: (record: ServiceRecord) => byId.set(record.id, record),
+      deleteService: (id: string) => byId.delete(id),
+      retainedService: (id: string) => retained.get(id),
+      putRetainedService: (record: { id: string }) => retained.set(record.id, record),
+      deleteRetainedService: (id: string) => retained.delete(id),
+      sandboxes: () => [],
+      workspace: () => ({}),
+    } as unknown as Store;
+    const driver = Object.assign(Object.create(DockerDriver.prototype) as DockerDriver, {
+      docker: { getContainer: () => ({ remove: async () => undefined, inspect: async () => Promise.reject(Object.assign(new Error('nf'), { statusCode: 404 })) }), getVolume: () => ({ remove: async () => undefined }) },
+      imageDetails: async () => ({}),
+    });
+    const manager = new ServiceManager(driver, store, { publish: vi.fn() } as unknown as EventBus, { addHooks: vi.fn() } as unknown as SandboxManager, { setRelaySource: vi.fn(), writePolicy: vi.fn() } as unknown as EgressManager, vi.fn());
+    return { manager, services: byId, retained };
+  }
+
+  it('needs Docker or Podman', async () => {
+    const { manager } = setup([], { id: 's' });
+    await expect(manager.add({ kind: 'container', image: 'redis', container: { port: 6379 } } as never)).rejects.toThrow(/Docker or Podman/);
+  });
+
+  it('validates the container settings', async () => {
+    const { manager, services } = withDocker();
+    const add = (params: Record<string, unknown>) => manager.add({ kind: 'container', image: 'redis', ...params } as never);
+    await expect(add({ container: undefined })).rejects.toThrow(/needs an image and a port/);
+    await expect(add({ image: undefined, container: { port: 1 } })).rejects.toThrow(/needs an image and a port/);
+    await expect(manager.add({ kind: 'postgres', container: { port: 1 } } as never)).rejects.toThrow(/only apply to custom containers/);
+    await expect(add({ container: { port: 1, files: [{ from: '/a', to: '/b' }] } })).rejects.toThrow(/per sandbox/);
+    await expect(add({ container: { port: 1, extraPorts: [2, 1] } })).rejects.toThrow(/Port 1 is listed twice/);
+    await expect(add({ container: { scope: 'sandbox', port: 1, files: [{ from: '/a', to: '/b' }, { from: '/c', to: '/b' }] } })).rejects.toThrow(/\/b is listed twice/);
+    await expect(add({ mode: 'external', host: 'x', container: { port: 1 } })).rejects.toThrow(/external servers are not supported/);
+    expect(services.size).toBe(0);
+  });
+
+  it('qualifies the image, keeps no admin password and attaches per-sandbox containers by hand by default', async () => {
+    const { manager, services } = withDocker();
+    await manager.add({ kind: 'container', id: 'moto', image: 'motoserver/moto:5.2.3', container: { scope: 'sandbox', port: 5000 }, attachExisting: false } as never);
+    await manager.add({ kind: 'container', id: 'kv', image: 'redis:7', container: { port: 6379 }, attachExisting: false } as never);
+    expect(services.get('moto')).toMatchObject({ image: 'docker.io/motoserver/moto:5.2.3', attach: 'manual', autoStop: undefined, adminPassword: undefined, container: { scope: 'sandbox', port: 5000 } });
+    expect(services.get('kv')).toMatchObject({ image: 'docker.io/library/redis:7', attach: 'all', autoStop: true, container: { scope: 'server' } });
+    expect(manager.list().find((s) => s.id === 'moto')!.status).toBe('idle'); // the image is there, no sandbox uses it
+  });
+
+  it('refuses kept data that was created with another image', async () => {
+    const { manager, retained } = withDocker();
+    await manager.add({ kind: 'container', id: 'kv', image: 'redis:7', container: { port: 6379 }, attachExisting: false } as never);
+    await manager.remove('kv', false);
+    expect(retained.get('kv')).toMatchObject({ kind: 'container', image: 'docker.io/library/redis:7' });
+    await expect(manager.add({ kind: 'container', id: 'kv', image: 'redis:8', container: { port: 6379 } } as never)).rejects.toThrow(/created with docker.io\/library\/redis:7/);
+    await manager.add({ kind: 'container', id: 'kv', image: 'redis:7', container: { port: 6379 }, attachExisting: false } as never);
+    // Per-sandbox containers keep nothing on the server.
+    await manager.add({ kind: 'container', id: 'moto', image: 'moto', container: { scope: 'sandbox', port: 5000 } } as never);
+    await manager.remove('moto', false);
+    expect(retained.has('moto')).toBe(false);
+  });
+
+  it('updates image, memory and settings of containers only, and never their scope', async () => {
+    const { manager, services } = withDocker([service('postgres', 'postgres'), container('moto', 'sandbox')]);
+    await expect(manager.update({ serviceId: 'postgres', image: 'postgres:12' })).rejects.toThrow(/only apply to custom containers/);
+    await expect(manager.update({ serviceId: 'moto', container: { scope: 'server', port: 5000 } })).rejects.toThrow(/cannot be changed/);
+    await expect(manager.update({ serviceId: 'moto', container: { scope: 'sandbox', port: 5000, extraPorts: [5000] } })).rejects.toThrow(/listed twice/);
+    await manager.update({ serviceId: 'moto', image: 'motoserver/moto:5.3.0', memoryMb: 512, container: { scope: 'sandbox', port: 5001 }, autoStop: true });
+    expect(services.get('moto')).toMatchObject({ image: 'docker.io/motoserver/moto:5.3.0', memoryMb: 512, container: { port: 5001 } });
+    expect(services.get('moto')!.autoStop).toBeUndefined();
+  });
+
+  it('changes nothing when the new image is invalid, and resets the memory limit with null', async () => {
+    const { manager, services } = withDocker([container('moto', 'sandbox')]);
+    await expect(manager.update({ serviceId: 'moto', label: 'AWS', attach: 'manual', image: 'bad image' })).rejects.toThrow(/Invalid image name: bad image/);
+    expect(services.get('moto')).toMatchObject({ attach: 'all', image: 'docker.io/library/moto:1' });
+    expect(services.get('moto')!.label).toBeUndefined();
+    await manager.update({ serviceId: 'moto', memoryMb: 4096 });
+    expect(services.get('moto')!.memoryMb).toBe(4096);
+    await manager.update({ serviceId: 'moto', memoryMb: null });
+    expect(services.get('moto')!.memoryMb).toBeUndefined();
+  });
+
+  it('accepts kept data recorded with an image ref from before refs were qualified', async () => {
+    const { manager, services, retained } = withDocker();
+    retained.set('pg12', { id: 'pg12', kind: 'postgres', adminPassword: 'x', image: 'postgres:12', removedAt: '' });
+    await manager.add({ kind: 'postgres', id: 'pg12', image: 'postgres:12', attachExisting: false } as never);
+    expect(services.get('pg12')).toMatchObject({ image: 'docker.io/library/postgres:12', adminPassword: 'x' });
+  });
+
+  it('merges the sandbox env of every container and hands out host:port without a scheme', async () => {
+    const { manager } = setup([container('moto', 'sandbox', { sandboxEnv: { AWS_ENDPOINT: 'http://localhost:5000', SHARED: 'moto' } }), container('kv', 'server', { sandboxEnv: { SHARED: 'kv' } })], {
+      id: 's',
+      network: 'egress',
+      services: ['moto', 'kv'],
+      serviceDbs: { moto: db('s'), kv: db('s') },
+    });
+    const env = await manager.agentEnv('s');
+    expect(env).toMatchObject({ AWS_ENDPOINT: 'http://localhost:5000', SHARED: 'kv', COCOON_MOTO_URL: 'localhost:5000', COCOON_KV_URL: 'kv:5000' });
+    // localhost is in NO_PROXY anyway; only the shared container's alias is added.
+    expect(env.NO_PROXY).toBe('localhost,127.0.0.1,cocoon-proxy,kv');
+    expect(manager.connections('s').map((c) => [c.serviceId, c.label, c.host, c.port, c.url])).toEqual([
+      ['moto', 'moto', 'localhost', 5000, 'localhost:5000'],
+      ['kv', 'kv', 'kv', 5000, 'kv:5000'],
+    ]);
+  });
+
+  it('names the env var in the instructions', async () => {
+    const { manager, sh } = setup([container('moto', 'sandbox', { sandboxEnv: { AWS_ENDPOINT: 'hidden-value' } })], { id: 's', status: 'running', services: ['moto'], serviceDbs: { moto: db('s') } });
+    await manager.agentEnv('s');
+    const notes = sh.mock.calls[0]![2].NOTES!;
+    expect(notes).toContain('`$COCOON_MOTO_URL`');
+    expect(notes).toContain('`AWS_ENDPOINT`');
+    expect(notes).not.toContain('hidden-value');
+    expect(notes).not.toContain('$undefined');
+  });
+
+  it('has no shared connection for per-sandbox containers', async () => {
+    const { manager } = setup([container('moto', 'sandbox')], { id: 's' });
+    expect(() => manager.credentials('moto')).toThrow(/runs per sandbox/);
+    await expect(manager.check('moto')).rejects.toThrow(/runs per sandbox/);
+  });
+});
+
+describe('holdsConnection', () => {
+  it('is true while something listens and false when nothing does', async () => {
+    const { createServer } = await import('node:net');
+    const server = createServer(() => undefined);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = (server.address() as { port: number }).port;
+    expect(await holdsConnection(port)).toBe(true);
+    // A proxy that accepts and closes right away (Docker's port proxy with nothing behind it).
+    const closing = createServer((socket) => socket.destroy());
+    await new Promise<void>((resolve) => closing.listen(0, '127.0.0.1', resolve));
+    expect(await holdsConnection((closing.address() as { port: number }).port)).toBe(false);
+    await new Promise((resolve) => server.close(resolve));
+    await new Promise((resolve) => closing.close(resolve));
+    expect(await holdsConnection(port)).toBe(false);
   });
 });

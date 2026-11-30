@@ -2,7 +2,7 @@ import { MongoClient } from 'mongodb';
 import mysql from 'mysql2/promise';
 import pg from 'pg';
 import { createClient } from 'redis';
-import type { ServiceKind } from '@cocoon/protocol';
+import type { ContainerConfig, ServiceKind } from '@cocoon/protocol';
 
 /** How the CoCoon server reaches a service with admin rights. */
 export interface AdminConn {
@@ -25,18 +25,22 @@ export interface SandboxConn {
   tls?: boolean;
   /** Further ports inside the sandbox's view, by container port. */
   ports?: Record<number, number>;
+  /** Kind container: what the instructions describe. */
+  container?: { label: string; image: string; config: ContainerConfig };
 }
 
 export interface ContainerSpec {
   env: Record<string, string>;
+  entrypoint?: string[];
   cmd?: string[];
-  dataPath: string;
+  /** Kept on a named volume; unset = no persistent data. */
+  dataPath?: string;
   /** Container ports to publish on 127.0.0.1 (the first is the main port). */
   ports: number[];
 }
 
 export interface Engine {
-  container(adminPassword: string): ContainerSpec;
+  container(adminPassword: string, config?: ContainerConfig): ContainerSpec;
   /** Returns the server version; throws if not reachable. */
   test(admin: AdminConn): Promise<string>;
   /** Creates (or updates the password of) the sandbox's own database/user. Idempotent. */
@@ -77,16 +81,31 @@ async function withPg<T>(admin: AdminConn, fn: (client: pg.Client) => Promise<T>
   }
 }
 
-async function pgDropDatabases(client: pg.Client, name: string): Promise<void> {
+/**
+ * Drops the databases a role owns, ending open sessions first. Works on every version: WITH (FORCE) only exists from 13 on
+ * (free images such as postgres:12 are allowed), so new logins are locked out and the sessions are terminated by hand.
+ */
+export async function pgDropDatabases(client: Pick<pg.Client, 'query'>, name: string): Promise<void> {
   const owned = await client.query<{ datname: string }>(
     'SELECT d.datname FROM pg_database d JOIN pg_roles r ON d.datdba = r.oid WHERE r.rolname = $1',
     [name],
   );
-  for (const { datname } of owned.rows) await client.query(`DROP DATABASE IF EXISTS ${pgIdent(datname)} WITH (FORCE)`);
+  for (const { datname } of owned.rows) {
+    await client.query(`ALTER DATABASE ${pgIdent(datname)} ALLOW_CONNECTIONS false`);
+    try {
+      await client.query('SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()', [datname]);
+      await client.query(`DROP DATABASE IF EXISTS ${pgIdent(datname)}`);
+    } catch (err) {
+      // provision() keeps an existing database: a locked one would stay unusable for the sandbox.
+      await client.query(`ALTER DATABASE ${pgIdent(datname)} ALLOW_CONNECTIONS true`).catch(() => undefined);
+      throw err;
+    }
+  }
 }
 
 const postgres: Engine = {
-  container: (password) => ({ env: { POSTGRES_PASSWORD: password }, dataPath: '/var/lib/postgresql/data', ports: [5432] }),
+  // PGDATA: postgres:18 images moved their default and refuse a volume at the old path.
+  container: (password) => ({ env: { POSTGRES_PASSWORD: password, PGDATA: '/var/lib/postgresql/data' }, dataPath: '/var/lib/postgresql/data', ports: [5432] }),
   test: (admin) => withPg(admin, async (c) => `PostgreSQL ${(await c.query<{ server_version: string }>('SHOW server_version')).rows[0]?.server_version ?? ''}`.trim()),
   provision: (admin, name, password) =>
     withPg(admin, async (c) => {
@@ -373,4 +392,28 @@ const mailpit: Engine = {
     `- **Mailpit (email catcher)** – send mail via SMTP to \`$${envName}\` (\`SMTP_HOST\`/\`SMTP_PORT\`, no TLS, any or no login); nothing leaves the server. Read received mails via \`$MAILPIT_API_URL/messages\` and \`$MAILPIT_API_URL/message/<ID>\`. The mailbox is shared with the other sandboxes of this workspace.`,
 };
 
-export const ENGINES: Record<ServiceKind, Engine> = { postgres, mysql: mysqlEngine, mongodb, redis, wiremock, mailpit };
+// ── Custom container ──────────────────────────────────────────────────────────
+const containerEngine: Engine = {
+  container: (_password, c) => {
+    if (!c) throw new Error('container config missing');
+    return { env: c.env ?? {}, entrypoint: c.entrypoint, cmd: c.command, dataPath: c.dataPath, ports: [c.port, ...(c.extraPorts ?? [])] };
+  },
+  test: () => Promise.reject(new Error('containers are probed by the manager')),
+  provision: async () => undefined,
+  deprovision: async () => undefined,
+  reset: async () => undefined,
+  connection: ({ host, port, container }) => ({ url: `${host}:${port}`, env: { ...container?.config.sandboxEnv } }),
+  // Keys only: values may be anything, the agent reads them from the environment.
+  instructions: ({ host, port, container }, envName) => {
+    const c = container?.config;
+    const more = c?.extraPorts?.length ? `, more ports: ${c.extraPorts.map((p) => `\`${host}:${p}\``).join(', ')}` : '';
+    const env = Object.keys(c?.sandboxEnv ?? {});
+    const where =
+      c?.scope === 'sandbox'
+        ? `runs next to this sandbox and shares its network: \`${host}:${port}\` (\`$${envName}\`)${more}. It is not a process in this sandbox (not in \`ps\`); it starts and stops with the sandbox.`
+        : `shared with other sandboxes at \`${host}:${port}\` (\`$${envName}\`)${more}.`;
+    return `- **${container?.label ?? 'Container'}** (\`${container?.image ?? ''}\`) – ${where}${env.length ? ` Env: ${env.map((k) => `\`${k}\``).join(', ')}.` : ''}`;
+  },
+};
+
+export const ENGINES: Record<ServiceKind, Engine> = { postgres, mysql: mysqlEngine, mongodb, redis, wiremock, mailpit, container: containerEngine };

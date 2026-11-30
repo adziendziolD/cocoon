@@ -129,20 +129,26 @@ export const messages = {
     en: 'No model is set for "{provider}". Pick a model when starting or set one on the provider.',
   },
   'error.unknownProvider': { de: 'Unbekannter API-Anbieter „{id}“', en: 'Unknown API provider "{id}"' },
-  'error.serviceNeedsContainers': { de: 'Von CoCoon verwaltete Dienste brauchen Docker oder Podman. Mit bubblewrap kannst du einen eigenen Server verbinden.', en: 'Services managed by CoCoon need Docker or Podman. With bubblewrap you can connect your own server.' },
+  'error.serviceNeedsContainers': {
+    de: 'Von CoCoon verwaltete Dienste und eigene Container brauchen Docker oder Podman. Mit bubblewrap oder Kubernetes kannst du nur einen eigenen Datenbank-Server verbinden.',
+    en: 'Services and custom containers managed by CoCoon need Docker or Podman. With bubblewrap or Kubernetes you can only connect your own database server.',
+  },
   'error.bwrapHostNetwork': {
     de: 'bubblewrap kann den Netzwerkzugriff nicht begrenzen: Sandboxes mit Netzwerk teilen das Netzwerk des Servers (Localhost-Dienste, CoCoon selbst, Metadaten-Endpunkte). Wähle „Kein Netzwerk“, nutze Docker oder Podman, oder setze auf dem Server bewusst COCOON_BWRAP_HOST_NETWORK=1.',
     en: 'bubblewrap cannot restrict network access: sandboxes with network share the server\'s network (localhost services, CoCoon itself, metadata endpoints). Choose "No network", use Docker or Podman, or deliberately set COCOON_BWRAP_HOST_NETWORK=1 on the server.',
   },
-  'error.serviceMockManagedOnly': { de: 'Mock-Dienste startet CoCoon selbst – ein externer Server ist dafür nicht vorgesehen.', en: 'CoCoon runs mock services itself – external servers are not supported for them.' },
+  'error.serviceMockManagedOnly': {
+    de: 'Mock-Dienste und eigene Container startet CoCoon selbst – ein externer Server ist dafür nicht vorgesehen.',
+    en: 'CoCoon runs mock services and custom containers itself – external servers are not supported for them.',
+  },
   'error.serviceHostRequired': { de: 'Bitte die Adresse des Servers angeben.', en: 'Please enter the server address.' },
   'error.serviceOtherWorkspace': {
     de: 'Der Dienst {service} ist an einen anderen Workspace gebunden. Lege für diesen Workspace einen eigenen Dienst an.',
     en: 'The service {service} is bound to another workspace. Add a service of its own for this workspace.',
   },
   'error.serviceWorkspaceMockOnly': {
-    de: 'Nur Mock-Dienste (WireMock, Mailpit) lassen sich an einen Workspace binden. Datenbanken trennen die Sandboxes über eigene Zugänge.',
-    en: 'Only mock services (WireMock, Mailpit) can be bound to a workspace. Databases separate sandboxes with credentials of their own.',
+    de: 'Nur Mock-Dienste und eigene Container lassen sich an einen Workspace binden. Datenbanken trennen die Sandboxes über eigene Zugänge.',
+    en: 'Only mock services and custom containers can be bound to a workspace. Databases separate sandboxes with credentials of their own.',
   },
   'error.serviceIdTaken': { de: 'Es gibt schon einen Dienst mit der Kennung {id}.', en: 'A service with the id {id} already exists.' },
   'error.invalidImage': { de: 'Ungültiger Image-Name: {image}', en: 'Invalid image name: {image}' },
@@ -153,6 +159,47 @@ export const messages = {
   'error.serviceNotAttached': { de: '{service} ist dieser Sandbox nicht zugeordnet.', en: '{service} is not attached to this sandbox.' },
   'error.serviceUnavailable': { de: '{service} ist nicht erreichbar: {error}', en: '{service} is not reachable: {error}' },
   'error.serviceNotReady': { de: 'Dienst ist nicht rechtzeitig bereit geworden: {error}', en: 'Service did not become ready in time: {error}' },
+  'error.serviceContainerConfig': { de: 'Ein eigener Container braucht ein Image und einen Port.', en: 'A custom container needs an image and a port.' },
+  'error.serviceContainerOnly': { de: 'Container-Einstellungen gibt es nur für eigene Container.', en: 'Container settings only apply to custom containers.' },
+  'error.serviceScopeFixed': {
+    de: 'Ob ein Container pro Sandbox oder für alle Sandboxes läuft, lässt sich nicht ändern. Entferne den Dienst und lege ihn neu an.',
+    en: 'Whether a container runs per sandbox or for all sandboxes cannot be changed. Remove the service and add it again.',
+  },
+  'error.serviceFilesSandboxOnly': {
+    de: 'Dateien aus der Sandbox lassen sich nur in Container kopieren, die pro Sandbox laufen.',
+    en: 'Files from the sandbox can only be copied into containers that run per sandbox.',
+  },
+  'error.servicePortsDuplicate': { de: 'Port {port} ist doppelt angegeben.', en: 'Port {port} is listed twice.' },
+  'error.serviceFilesDuplicate': { de: 'Das Ziel {path} ist doppelt angegeben.', en: 'The target {path} is listed twice.' },
+  'error.servicePortTaken': { de: 'Port {port} belegt in dieser Sandbox schon {service}.', en: 'Port {port} is already used by {service} in this sandbox.' },
+  'error.servicePortInSandbox': {
+    de: 'Port {port} ist in dieser Sandbox schon belegt (von einem Prozess in der Sandbox).',
+    en: 'Port {port} is already in use in this sandbox (by a process in the sandbox).',
+  },
+  'error.serviceSandboxScoped': {
+    de: '{service} läuft pro Sandbox – es gibt keinen gemeinsamen Zugang vom Server aus.',
+    en: '{service} runs per sandbox – there is no shared connection from the server.',
+  },
+  'error.serviceNoReset': {
+    de: '{service} läuft für alle Sandboxes gemeinsam und lässt sich nicht für eine Sandbox zurücksetzen.',
+    en: '{service} is shared by all sandboxes and cannot be reset for one sandbox.',
+  },
+  'error.serviceSandboxRuntime': {
+    de: 'Container pro Sandbox brauchen die Laufzeit runc oder crun (diese Sandbox nutzt {runtime}).',
+    en: 'Per-sandbox containers need the runc or crun runtime (this sandbox uses {runtime}).',
+  },
+  'error.serviceCopyTooLarge': { de: '{path}: größer als 100 MB', en: '{path}: larger than 100 MB' },
+  'error.serviceCopyFailed': { de: 'Kopieren von {path} in den Container fehlgeschlagen: {error}', en: 'Copying {path} into the container failed: {error}' },
+  'error.serviceContainerExited': {
+    de: 'Der Container {name} hat sich beendet (Exit-Code {code}). Letzte Ausgabe:\n{logs}',
+    en: 'The container {name} exited (exit code {code}). Last output:\n{logs}',
+  },
+  'error.serviceReadyCommandFailed': { de: 'Die Bereitschaftsprüfung ist noch nicht erfolgreich.', en: 'The readiness check has not succeeded yet.' },
+  'error.serviceNotListening': { de: 'Noch nichts lauscht auf Port {port}.', en: 'Nothing is listening on port {port} yet.' },
+  'error.serviceRetainedImage': {
+    de: 'Die Daten von {service} wurden mit {image} angelegt. Lösche die Daten oder wähle eine andere Kennung.',
+    en: 'The data of {service} was created with {image}. Delete the data or use another id.',
+  },
   'error.repoPathTaken': { de: 'Im Arbeitsordner gibt es schon „{path}“ – bitte einen anderen Ordner wählen.', en: '“{path}” already exists in the workspace – please choose another folder.' },
   'error.repoCloneFailed': { de: 'Repository {url} konnte nicht geklont werden: {error}', en: 'Could not clone repository {url}: {error}' },
   'error.repoNotFound': { de: 'Kein Repository im Ordner „{path}“. Vorhanden: {repos}', en: 'No repository in folder “{path}”. Available: {repos}' },

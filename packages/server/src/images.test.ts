@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { baseImage, buildArgsFor, LABEL_CONTEXT, LABEL_VARIANT, variantOf } from './images.ts';
+import { baseImage, buildArgsFor, LABEL_CONTEXT, LABEL_VARIANT, qualifyImage, variantOf } from './images.ts';
 import { INSTALL_TOOLBOX_SCRIPT, parseNodeVersion, readToolVersions } from './sandbox/driver.ts';
 
 const dockerfile = readFileSync(resolve(import.meta.dirname, '../../../images/sandbox/Dockerfile'), 'utf8');
@@ -34,6 +34,17 @@ describe('sandbox image', () => {
     expect(buildArgsFor('sandbox', 'db')).toEqual({ TOOLCHAIN: 'db', AGENTS: '' });
     expect(buildArgsFor('proxy')).toEqual({});
   });
+});
+
+describe('qualifyImage', () => {
+  it.each([
+    ['postgres:12', 'docker.io/library/postgres:12'],
+    ['motoserver/moto:5.2.3', 'docker.io/motoserver/moto:5.2.3'],
+    ['ghcr.io/x/y', 'ghcr.io/x/y'],
+    ['localhost/x', 'localhost/x'],
+    ['reg:5000/x', 'reg:5000/x'],
+    ['docker.io/library/redis:7-alpine', 'docker.io/library/redis:7-alpine'],
+  ])('%s → %s', (ref, qualified) => expect(qualifyImage(ref)).toBe(qualified));
 });
 
 describe('variantOf', () => {

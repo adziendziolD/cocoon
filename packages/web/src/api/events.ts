@@ -123,8 +123,15 @@ export function applyEvent(qc: QueryClient, event: CocoonEvent): void {
       const svc = event.service;
       const before = qc.getQueryData<ServiceInfo[]>(qk.services)?.find((x) => x.id === svc.id);
       qc.setQueryData<ServiceInfo[]>(qk.services, (old) => upsert(old, svc));
-      // Sandbox connections only change when the set of attached sandboxes (or the status) changes – not on every progress event.
-      if (!before || before.status !== svc.status || before.sandboxes.join() !== svc.sandboxes.join()) {
+      // Sandbox connections only change when the attached or failing sandboxes (or the status) change – not on every progress event –
+      // or while a sandbox fails (its error text can change without the set changing).
+      if (
+        !before ||
+        before.status !== svc.status ||
+        before.sandboxes.join() !== svc.sandboxes.join() ||
+        (before.failing ?? []).join() !== (svc.failing ?? []).join() ||
+        !!svc.failing?.length
+      ) {
         void qc.invalidateQueries({ queryKey: qk.serviceConnectionsAll });
       }
       break;

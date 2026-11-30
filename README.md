@@ -71,7 +71,7 @@ it too. The design is inspired by [herdr](https://vercel.com/docs/sandbox/ecosys
 | **Local LLMs** | Each agent is started with the right parameters for your own model server; CoCoon detects which APIs a server speaks and **translates** Anthropic Messages / OpenAI Responses to Chat Completions, so Claude Code and Codex work with chat-only servers (llama.cpp, vLLM, LM Studio, …) |
 | **Custom APIs** | Bring your own model endpoint (Anthropic- or OpenAI-compatible: company gateway, LiteLLM, OpenRouter, Ollama, DeepSeek, …) or give agents access to any HTTP API, with model selection and connection test |
 | **Previews & ports** | Servers that agents start (dev servers, APIs, docs) are detected automatically and can be opened as an authenticated **preview** in the browser or **shared** on the network – WebSockets/HMR included |
-| **Shared services** | One click starts **PostgreSQL, MySQL/MariaDB, MongoDB, Redis** or the mocks **WireMock** (HTTP APIs) and **Mailpit** (email) for all sandboxes – or connects your own server. Every sandbox gets its own database and user; agents get the connection as env vars and may create schemas and test databases freely |
+| **Shared services** | One click starts **PostgreSQL, MySQL/MariaDB, MongoDB, Redis** or the mocks **WireMock** (HTTP APIs) and **Mailpit** (email) for all sandboxes – or connects your own server. Every sandbox gets its own database and user; agents get the connection as env vars and may create schemas and test databases freely. **Custom containers** (any image, like a service in docker-compose, e.g. an AWS emulator) run once for all sandboxes or one next to each sandbox on its `localhost` |
 | **Agent status** | `working` / `blocked` / `done` / `idle` / `exited`, from native hooks (Claude Code, Codex) plus screen heuristics |
 | **Persistence** | Agents run in tmux inside the sandbox – they survive control-plane restarts and client disconnects |
 | **Results** | Changes leave the sandbox only as a git patch, a download, or a pushed branch + GitHub pull request |
@@ -225,7 +225,7 @@ CoCoon talks to sandboxes through a small driver interface, so the isolation tec
 | **Docker** | The standard container engine | daemon (~100 MB), root | containers (+ gVisor / Kata runtimes) | Docker Desktop on macOS/Windows |
 | **bubblewrap** | Linux process sandboxes (namespaces, as used by Flatpak and Claude Code's own sandbox) | tiny – no daemon, no images | user/pid/ipc/uts/(net) namespaces, read-only host, no capabilities | Linux only; shares the host kernel and installed tools; **no resource limits and no enforced egress**: sandboxes with network ("Restricted", "Open") share the host's network, so they are refused unless you set `COCOON_BWRAP_HOST_NETWORK=1`; "No network" works without it |
 
-| **Kubernetes** | Every sandbox is a pod with its own volume; cocoond runs in the same cluster | a cluster | containers (+ RuntimeClasses such as gVisor / Kata), NetworkPolicies | needs a network plugin that enforces NetworkPolicies and ReadWriteMany storage; no image builds, no shared ports, no managed services – see [docs/KUBERNETES.md](docs/KUBERNETES.md) |
+| **Kubernetes** | Every sandbox is a pod with its own volume; cocoond runs in the same cluster | a cluster | containers (+ RuntimeClasses such as gVisor / Kata), NetworkPolicies | needs a network plugin that enforces NetworkPolicies and ReadWriteMany storage; no image builds, no shared ports, no managed services or custom containers – see [docs/KUBERNETES.md](docs/KUBERNETES.md) |
 
 Selection: `COCOON_DRIVER=auto` (default) uses an explicit `DOCKER_SOCKET`, then a Podman socket, then Docker. It does **not** fall back to
 bubblewrap silently, because bubblewrap cannot enforce egress; choose it with `COCOON_DRIVER=bwrap` (or let `auto` use it with `COCOON_BWRAP_HOST_NETWORK=1`).
@@ -474,7 +474,8 @@ Available with Docker and Podman (not yet with bubblewrap), in network modes *Re
 
 Agents often need a database or a fake external API to run tests. Instead of installing one into every sandbox,
 CoCoon runs them **once on the server** and gives every sandbox **its own isolated slice**
-(*Settings → Services*, or `pnpm cocoon services add postgres`).
+(*Settings → Services*, or `pnpm cocoon services add postgres`). Anything else can run as a
+[custom container](#custom-containers), once for all sandboxes or one next to each sandbox.
 
 | Service | Kind | What each sandbox gets | Env vars for agents |
 |---|---|---|---|
@@ -484,12 +485,15 @@ CoCoon runs them **once on the server** and gives every sandbox **its own isolat
 | Redis 7/8 | database | own ACL user limited to keys/channels `sb_<id>:*` | `REDIS_URL`, `REDIS_KEY_PREFIX` |
 | WireMock 3 | mock | own URL prefix `/sb_<id>`; its stubs are removed with the sandbox | `MOCK_API_URL`, `WIREMOCK_URL`, `WIREMOCK_ADMIN_URL`, `MOCK_API_PREFIX` |
 | Mailpit | mock | shared mailbox: mail sent via SMTP never leaves the server, readable via API and web UI | `SMTP_HOST`, `SMTP_PORT`, `SMTP_URL`, `MAILPIT_API_URL` |
+| Custom container | container | any image: one container shared by all sandboxes, or one per sandbox on its `localhost` (scope *sandbox*) | the *sandbox env* you set for the service |
 
-Every service also gets `COCOON_<ID>_URL`, so a second instance of the same kind (e.g. `postgres-2`) is usable too.
+Every service also gets `COCOON_<ID>_URL`, so a second instance of the same kind (e.g. `postgres-2`) is usable too. For custom
+containers it is `host:port` without a scheme (`moto` with scope *sandbox* → `COCOON_MOTO_URL=localhost:5000`; scope *server* → `<id>:<port>`).
 
 **How it works**
 
-- **Managed** (default, Docker/Podman): CoCoon pulls the official image, starts `cocoon-svc-<id>` with a data volume
+- **Managed** (default, Docker/Podman): CoCoon pulls the official image (or the one you enter – it must behave like the
+  official image of that kind: same env vars and data path, e.g. `postgres:12.2-alpine`), starts `cocoon-svc-<id>` with a data volume
   and a random admin password, gives it an internal network of its own (`cocoon-svc-<id>-net`) that only the sandboxes
   with the service join (they reach it by its id, e.g. `postgres:5432`; other sandboxes cannot reach it at all)
   and publishes its port on `127.0.0.1` only, for CoCoon itself and database tools on the server
@@ -502,16 +506,17 @@ Every service also gets `COCOON_<ID>_URL`, so a second instance of the same kind
   users, keys and stubs. *Empty* (`services reset`) gives a sandbox a clean database with the same credentials.
 - **Agents know about it**: on start, agents get the env vars, `/opt/cocoon/services.env` is sourced by shells, and
   a short "shared test services" section is written into each agent's user memory (`~/.claude/CLAUDE.md`,
-  `~/.codex/AGENTS.md`, OpenCode, Pi, Gemini, Qwen). The sandbox image includes `psql`, `mariadb` and `redis-cli`.
+  `~/.codex/AGENTS.md`, OpenCode, Pi, Gemini, Qwen). The `db` and `full` sandbox images include `psql`, `mysql`/MariaDB
+  and `redis-cli`; the default `slim` image has no database clients (use a client library of the project's language).
   Running agents need a restart to see newly attached services.
 - **One instance, not one per sandbox**: each service runs once (e.g. PostgreSQL ~60 MB RAM); another sandbox only
-  adds its own database (a few MB on disk).
+  adds its own database (a few MB on disk). The exception are custom containers with scope *sandbox*.
 - **Paused when unused** (default, per service): a managed service that no running sandbox has used for 10 minutes
   is stopped (status *Paused*, no memory used) and starts again automatically when an agent or a sandbox with that
   service starts – usually within seconds. Turn it off per service to keep it running.
 - Restricted sandboxes get the service hosts in `NO_PROXY`; sandboxes without network cannot use services.
 - Agents can manage their services themselves over MCP (`services_list`, `services_connections`,
-  `services_attach`, `services_reset`, …).
+  `services_attach`, `services_detach`, `services_reset`).
 
 Isolation is meant for development and tests: sandboxes cannot read each other's databases, but they share the
 server's resources. **Mock services and workspaces:** WireMock (its `/__admin` has no login) and Mailpit show everything to everyone who has
@@ -526,9 +531,109 @@ ones should be set to manual attach or removed. Databases are not bound: each sa
 Services that existed before per-service networks move off the shared network the next time they start.
 
 **Remaining limits:** all sandboxes of a CoCoon instance still share the internal network `cocoon-internal` (egress proxy, port
-gateway), so a sandbox can reach the ports of other sandboxes there, and the TCP relays of external services. Use separate CoCoon
+gateway), so a sandbox can reach the ports of other sandboxes there, and the TCP relays of external services. That includes
+custom containers with scope *sandbox*, which listen on their sandbox's address (moto, for example, has no login). Use separate CoCoon
 instances (`COCOON_INSTANCE`) or hosts for workspaces that must not share a network. A network per sandbox or workspace
 is planned.
+
+### Custom containers
+
+Kind **container** runs any image, like a service in docker-compose: you choose the image, the main port (plus up to 10 more),
+environment, entrypoint and command, a data folder kept on a volume and a readiness check (*Settings → Services*, or
+`pnpm cocoon services add container …`). Two presets fill in the form: **moto** (AWS emulator, `localhost:5000`) and **gremlin**
+(Gremlin Server with TinkerGraph, e.g. as a stand-in for Neptune, `ws://localhost:8182/gremlin`, only reachable from inside the
+sandbox). Both use scope *sandbox*.
+
+| Scope | Runs | Address in the sandbox | Data |
+|---|---|---|---|
+| *server* (default; UI: *One for all sandboxes*) | one container for all attached sandboxes, like the other managed services: own network, port on `127.0.0.1` of the server, internet access, paused when unused | `<id>:<port>` | the data folder on a volume, kept when the service is removed unless you delete the data; no *Empty* per sandbox |
+| *sandbox* (UI: *One per sandbox*) | one container per sandbox (`cocoon-svc-<id>-<sandbox>`) that shares the sandbox's network: same IP, same `localhost`, same egress | `localhost:<port>` | the data folder on one volume per sandbox, deleted on detach and with the sandbox; *Empty* recreates the container with an empty volume |
+
+**Scope *sandbox*** works like a compose service next to the app on a developer machine: the app in the sandbox talks to
+`localhost:5000`. The container is not a process in the sandbox (`ps` does not show it) and sees none of its files, only its network.
+
+- **Attached manually by default.** Every sandbox would get a container of its own (1 GiB memory by default), so a new service with
+  scope *sandbox* goes only to the sandboxes you choose, unless you ask for every sandbox (`--attach-all`).
+- **Lifecycle:** it starts and stops with the sandbox and is **created fresh on every start**. Only the data folder survives, on its
+  volume; without a data folder, data is gone after every sandbox stop. There is no idle pause. Creating a sandbox does not wait for
+  its containers, they start in the background; attaching (`services attach`) waits and reports the result. A container that crashed
+  or lost the sandbox's network (Docker restarted the sandbox) is recreated within about a minute, also after Docker was briefly
+  unreachable.
+- **Files from the sandbox** (`--copy FROM:TO`, up to 10, like a compose bind mount): copied, not mounted, before every start of the
+  container. Changes in the sandbox arrive with the next start or retry. The copy is packed by `tar` running as the sandbox user inside
+  the sandbox and streamed into the container, so it holds only what that user can read (a symlinked source folder is followed, links
+  inside it are kept). At most 100 MB per entry (sparse files count with their full size); a failed copy removes the container.
+  The copy is merged into an existing target folder and belongs to the sandbox user's uid in the container. The parent folder of the target must exist in the image. In task
+  sandboxes the first copy may still come from the default branch; retrying copies again.
+- **Ready** when the ready command succeeds (run in the container without a shell, exit code 0), otherwise when something listens on the
+  main port in the sandbox; after 120 s it gives up. If the container does not get ready, the sandbox's *Services* tab shows the error
+  (with the last log lines if the container exited) and the container is removed (its volume is kept). *Try again* there (or
+  `services attach` again) recreates it and copies the files again.
+- **Ports** must be free in the sandbox: a port that a process in the sandbox or another per-sandbox container already uses is refused.
+  The container's ports show up in the sandbox's port list and can be opened as previews, like a dev server.
+- **Resources:** its memory (`--memory`, default 1 GiB) and processes count outside the sandbox's limits and not towards the maximum
+  number of sandboxes. Five sandboxes with two such services are ten containers.
+- **Network:** in *Restricted* sandboxes it has no internet access and no proxy settings, so images that download something at start
+  fail there. Only for sandboxes with the runc or crun runtime: not for sandboxes without network, with gVisor, Kata or other
+  runtimes, with bubblewrap or on Kubernetes.
+
+**All custom containers**
+
+- **Images:** public images only (no registry login). Short names mean Docker Hub (`redis:7` → `docker.io/library/redis:7`); with
+  Podman, local images need the `localhost/` prefix. The image field is free for every managed kind as well, e.g.
+  `postgres:12.2-alpine` for a project that still uses PostgreSQL 12. For those kinds image and memory are fixed once the service is
+  added (remove and add it again, or use another id); only custom containers can change them.
+- **Environment:** container env vars are only shown to admins in CoCoon, but they are stored in `state.json` in plain text (like the
+  services' admin passwords), and in per-sandbox containers code from the sandbox can read them (e.g. through copied scripts). Members
+  see command lines, so keep secrets in env vars. *Sandbox env* is added to every sandbox that uses the service and is not secret
+  (every member who can attach the service can read it). It overrides the users' env vars of the same name, including the `DATABASE_URL`
+  of a PostgreSQL service; the agent's profile, secrets and provider wiring always win. `sandbox exec` gets no service env. If a
+  container fails, members see its last log lines in the error; env values (4 characters or more) are masked there as `***`.
+- **Hardening:** all capabilities are dropped except the ones entrypoints need to switch users (`CHOWN`, `DAC_OVERRIDE`, `FOWNER`,
+  `SETUID`, `SETGID`, `KILL`, `NET_BIND_SERVICE`), plus `no-new-privileges` and at most 1024 processes. Images keep their own user;
+  many run as root inside the container. A data folder that does not exist in the image belongs to root, so an image with its own
+  user can only write to folders the image already has.
+- **Changes** (*Edit* in the settings, `services update`) recreate the containers with the new settings; data volumes are kept.
+  An empty memory field in the edit dialog resets the limit to the default of 1 GiB.
+  Running sandboxes get the new address and *sandbox env* in `services.env` and the agent notes right away; agents that are already
+  running keep their old env until they are restarted.
+  Re-adding a removed service with the same id reuses a kept server-scope volume, and is refused with a different image while that
+  data exists (delete the data or use another id).
+- Like mock services, a container can be bound to a workspace (`--workspace <id>`).
+
+**Example: a docker-compose stack.** A project starts moto, Gremlin Server and PostgreSQL 12 with docker-compose. In CoCoon (the
+paths depend on where the workspace clones its repositories):
+
+```bash
+# moto – compose: own start script, volume /data, ./moto mounted to /opt/app, healthcheck "test -f /tmp/ready"
+pnpm cocoon services add container --preset moto \
+  --entrypoint "sh /opt/app/start.sh" \
+  --copy /workspace/app/dev/docker/moto:/opt/app \
+  --data /data \
+  --env MOTO_ENABLE_RECORDING=true --env MOTO_RECORDER_FILEPATH=/data/recording.jsonl \
+  --env MOTO_COGNITO_IDP_USER_POOL_ID_STRATEGY=HASH --env MOTO_COGNITO_IDP_USER_POOL_CLIENT_ID_STRATEGY=HASH \
+  --ready-cmd "test -f /tmp/ready" \
+  --sandbox-env AWS_S3_ENDPOINT=http://localhost:5000 \
+  --sandbox-env AWS_ENDPOINT_URL_COGNITO_IDENTITY_PROVIDER=http://localhost:5000 \
+  --sandbox-env COGNITO_JWKS_URI=http://localhost:5000/<pool-id>/.well-known/jwks.json
+# Gremlin Server with the project's own config (host 0.0.0.0) instead of the preset's
+pnpm cocoon services add container --preset gremlin \
+  --entrypoint "bin/gremlin-server.sh /opt/app/gremlin-server.yaml" \
+  --copy /workspace/app/dev/docker/gremlin-server:/opt/app \
+  --data /opt/gremlin-server/data \
+  --sandbox-env DB_URL=ws://localhost:8182/gremlin --sandbox-env DB_ALLOW_INSECURE_WEBSOCKET=true
+# the project's PostgreSQL version
+pnpm cocoon services add postgres --id pg12 --image postgres:12.2-alpine --manual
+pnpm cocoon services attach <sandbox-id> moto       # and gremlin, pg12
+```
+
+- The preset sets the id (`moto` → `COCOON_MOTO_URL`). In the sandbox, moto is on `localhost:5000` (compose often publishes it on
+  another host port because macOS uses 5000 for AirPlay): point the project's `.env` values or the sandbox env there. Gremlin is on
+  `localhost:8182`, as in compose.
+- A second moto, e.g. for SQS, cannot run next to it: both listen on port 5000 and a sandbox has one `localhost`. Use the one moto for
+  SQS too (in this project with `LOCAL_DEVELOPMENT=true`). Buckets that another service's init script creates (e.g. an `init.py`) are
+  created by running that script once in the sandbox against `localhost:5000`.
+- Database init scripts such as `db_config.sql` are not run: CoCoon gives each sandbox its own database and user (`DATABASE_URL`, …).
 
 ## Orchestration: workspaces, tasks & workflows
 
@@ -867,9 +972,14 @@ pnpm cocoon schedule pause | resume <schedule-id>
 pnpm cocoon schedule rm <schedule-id> [--delete-tasks]
 pnpm cocoon schedule preview "*/30 8-18 * * 1-5" --tz Europe/Berlin
 
-# shared services (databases, mocks)
+# shared services (databases, mocks, custom containers)
 pnpm cocoon services add postgres                  # also: mysql | mongodb | redis | wiremock | mailpit
 pnpm cocoon services add postgres --id company-db --external db.internal:5432 --admin-user admin --admin-password … --manual
+pnpm cocoon services add postgres --id pg12 --image postgres:12.2-alpine [--memory 512]
+pnpm cocoon services add container --preset moto [--copy /workspace/app/moto:/opt/app] [--sandbox-env AWS_ENDPOINT_URL=http://localhost:5000]
+pnpm cocoon services add container --id kv --image redis:7-alpine --port 6379 [--scope server|sandbox] [--extra-port 6380] \
+  [--env KEY=VALUE] [--entrypoint "…"] [--cmd "redis-server --save 60 1"] [--ready-cmd "redis-cli ping"] [--data /data] [--attach-all]
+pnpm cocoon services update <id> [--label …] [--manual | --attach-all]   # kind container also: [--image …] [--memory 2048] [container flags as above]
 pnpm cocoon services ls | start | stop | test | credentials <id>
 pnpm cocoon services rm <id> [--delete-data]
 pnpm cocoon services connections <sandbox-id>
@@ -908,7 +1018,8 @@ claude mcp add --transport http cocoon http://127.0.0.1:7420/mcp --header "Autho
 Tools: `system_info`, `sandbox_create/list/get/update/start/stop/delete/exec/diff/apply_patch`, `files_list/read/write/mkdir/delete`,
 `git_status/commit/push/create_pr`, `agent_spawn/list/get/send_input/send_keys/read/wait/kill`,
 `workspace_list/get/create/update/delete`, `task_list/get/create/update/delete/start/approve/reject/stop` – so a lead agent can
-plan work as tasks, let sub-agents run them and review the results.
+plan work as tasks, let sub-agents run them and review the results. `services_list/connections/attach/detach/reset` let agents use the
+[shared services](#shared-services-databases--mocks) (attaching a custom container with scope *sandbox* starts the sandbox's own container).
 Admin methods (settings, secrets, tokens, images) are intentionally not available via MCP.
 
 ## HTTP & WebSocket API
@@ -1056,8 +1167,9 @@ pnpm build:image    # build the sandbox image manually (pnpm build:image:db / bu
 ```bash
 pnpm test               # unit tests (Vitest, no Docker/network, < 1 s)
 pnpm test:integration   # integration tests against a real server with Docker (sandboxes, agents, proxy,
-                        # API translation, several repositories, shared services, .env injection, every agent CLI
-                        # from the toolbox in the slim image; builds the "db" variant for the shared-services test)
+                        # API translation, several repositories, shared services, custom containers of both scopes,
+                        # .env injection, every agent CLI from the toolbox in the slim image; builds the "db" variant
+                        # for the shared-services tests)
 pnpm test:kubernetes    # the Kubernetes backend in a local kind cluster (needs docker, kind, kubectl):
                         # builds the cocoond image, deploys it and runs the tests against it (tests/kubernetes)
 ```
@@ -1074,6 +1186,9 @@ integration tests on every push and pull request.
 - gVisor / Kata runtimes are supported but untested on macOS. Podman was tested via its Docker-compatible API in a nested
   environment (image builds, sandboxes, agents, terminals); its NAT networking (egress proxy, toolbox install) could not be exercised
   there. bubblewrap was tested end to end on Fedora (sandboxes, agents, terminals, egress proxy, toolbox, restart survival).
+- Custom containers: no registry login (public images only), no log view in the UI (an exited container's error shows its last log lines), a
+  fixed 120 s readiness timeout, files are copied rather than mounted, and per-sandbox containers need Docker or Podman with the
+  runc/crun runtime. Podman was not tested with per-sandbox containers.
 - Planned: a Firecracker driver for maximum isolation (own kernel per sandbox) and enforced egress for bubblewrap (e.g. via pasta).
 - Each cockpit terminal is a separate attach connection; a shared output stream per agent for many viewers is planned.
 - Planned: desktop app (Tauri) for the cockpit with native notifications, remote drivers (Vercel Sandbox, E2B), per-user ownership

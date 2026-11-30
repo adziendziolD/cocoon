@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { SERVICE_KINDS, type Sandbox, type ServiceConnection, type ServiceInfo } from '@cocoon/protocol';
-import { Database, Eraser, FlaskConical, Plus, RefreshCw, Settings, Unplug } from 'lucide-react';
+import { Database, Eraser, Plus, RefreshCw, Settings, Unplug } from 'lucide-react';
 import { qk } from '../../api/keys';
 import { useServiceConnections, useServices } from '../../api/queries';
 import { rpc } from '../../api/rpc';
@@ -13,7 +13,7 @@ import { Callout } from '../../components/HelpText';
 import { SecretValue, ServiceStatusBadge } from '../../components/ServiceBits';
 import { ErrorState, LoadingState } from '../../components/States';
 import { rich, useT } from '../../i18n';
-import { serviceLabel } from '../../lib/services';
+import { SERVICE_ICON, serviceLabel } from '../../lib/services';
 
 export function ServicesTab({ sandbox: s }: { sandbox: Sandbox }) {
   const t = useT();
@@ -130,9 +130,14 @@ export function ServicesTab({ sandbox: s }: { sandbox: Sandbox }) {
         danger
         title={confirm?.kind === 'reset' ? t('sandboxServices.resetTitle') : t('sandboxServices.detachTitle')}
         confirmLabel={confirm?.kind === 'reset' ? t('sandboxServices.reset') : t('sandboxServices.detach')}
-        message={rich(confirm?.kind === 'reset' ? t('sandboxServices.resetText') : t('sandboxServices.detachText'), {
-          name: <strong className="text-fg">{confirm?.conn.label}</strong>,
-        })}
+        message={rich(
+          confirm?.kind === 'reset'
+            ? t(confirm.conn.kind === 'container' ? 'sandboxServices.resetTextContainer' : 'sandboxServices.resetText')
+            : t('sandboxServices.detachText'),
+          {
+            name: <strong className="text-fg">{confirm?.conn.label}</strong>,
+          },
+        )}
       />
     </div>
   );
@@ -160,10 +165,13 @@ function ConnectionRow({
   const t = useT();
   const info = SERVICE_KINDS[c.kind];
   const envNames = Object.keys(c.env).sort();
+  const Icon = SERVICE_ICON[info.category];
+  // A per-sandbox container can be recreated empty even when it failed (e.g. corrupt data); shared ones cannot be reset at all.
+  const resettable = c.kind === 'container' ? service?.container?.scope === 'sandbox' : info.isolation !== 'shared' && !c.error;
   return (
     <li className="px-5 py-4">
       <div className="flex flex-wrap items-start gap-3">
-        {info.category === 'database' ? <Database className="mt-0.5 size-4 text-fg-subtle" /> : <FlaskConical className="mt-0.5 size-4 text-fg-subtle" />}
+        <Icon className="mt-0.5 size-4 text-fg-subtle" />
         <div className="min-w-0 flex-1 space-y-2">
           <div className="flex flex-wrap items-center gap-2">
             <span className="font-medium text-fg">{service ? serviceLabel(service, all) : c.label}</span>
@@ -217,7 +225,7 @@ function ConnectionRow({
           )}
         </div>
         <div className="flex basis-full flex-wrap gap-1.5 pl-7">
-          {info.isolation !== 'shared' && !c.error && (
+          {resettable && (
             <Button size="sm" icon={<Eraser className="size-3.5" />} onClick={onReset} disabled={disabled}>
               {t('sandboxServices.reset')}
             </Button>

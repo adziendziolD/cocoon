@@ -31,11 +31,14 @@ export interface OpenPort {
   openedAt: string;
 }
 
-/** A managed service that was removed with its data volume kept: the admin password the volume was initialised with. */
+/** A managed service that was removed with its data volume kept: the admin password and image the volume was initialised with. */
 export interface RetainedService {
   id: string;
   kind: ServiceKind;
-  adminPassword: string;
+  /** Unset for custom containers (they have none). */
+  adminPassword?: string;
+  /** Unset in older records. */
+  image?: string;
   removedAt: string;
 }
 
@@ -54,8 +57,8 @@ export interface ServiceRecord extends SharedService {
   /** external with container drivers: proxy port relaying to the server. */
   relayPort?: number;
   /**
-   * Mock services (WireMock, Mailpit) only: the workspace whose sandboxes they serve, set only when `services.add` got
-   * one. Unset: every sandbox. Ignored once the workspace no longer exists.
+   * Mock services (WireMock, Mailpit) and custom containers only: the workspace whose sandboxes they serve, set only when
+   * `services.add` got one. Unset: every sandbox. Ignored once the workspace no longer exists.
    */
   workspaceId?: string;
 }

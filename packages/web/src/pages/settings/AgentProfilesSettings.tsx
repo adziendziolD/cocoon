@@ -5,11 +5,13 @@ import {
   AgentAdapter,
   AgentTool,
   DEFAULT_PROFILES,
+  joinCommand,
   KNOWN_SECRETS,
   localize,
   parseSkillSource,
   profileAdapter,
   profileTool,
+  splitCommand,
   type AgentProfile,
   type ApiProvider,
   type Language,
@@ -32,7 +34,6 @@ import { cn } from '../../lib/cn';
 import { secretLabel } from '../../lib/secrets';
 import { providerProfile, providerProfileKey } from '../../lib/providers';
 import { isModelProvider, providerCompat, recommendedBase, toolLabel, toolState, type Compat } from '../../lib/compat';
-import { joinCommand, splitCommand } from '../../lib/shellwords';
 import { useResetSettings, useSaveSettings } from './useSaveSettings';
 import { LimitsIntro, limitsPairError, limitsSummary, TokenInput } from '../../components/ModelLimits';
 import { effectiveLimits, MIN_CONTEXT, MIN_OUTPUT, parseTokens, profileModel, tokensText } from '../../lib/modelLimits';

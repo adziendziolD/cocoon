@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { methods, Settings, type CocoonEvent, type SecretInfo } from '@cocoon/protocol';
+import { methods, Settings, type CocoonEvent, type SecretInfo, type ServiceInfo } from '@cocoon/protocol';
 import { eventFor, mayCall, mayUseParams, METHOD_ACCESS, redactResult, redactSettings } from './access.ts';
 import type { Principal } from './principal.ts';
 
@@ -107,6 +107,23 @@ describe('what members get to see', () => {
     expect(seen.providers.gw).toMatchObject({ label: 'Gateway', baseUrl: 'https://gw.example.com/v1', secret: 'GW_KEY', models: ['m1'] });
     expect(seen.agents.custom?.command).toEqual(['custom']);
     expect(settings.agents.custom?.env.CUSTOM_API_KEY).toBe('sk-live-123');
+  });
+
+  it('gives members the names of a custom container\'s env, not its values (admins get everything)', () => {
+    const service = {
+      id: 'moto',
+      kind: 'container',
+      container: { scope: 'sandbox', port: 5000, env: { MOTO_KEY: 'secret-1' }, sandboxEnv: { AWS_ENDPOINT: 'http://localhost:5000' } },
+    } as unknown as ServiceInfo;
+    const plain = { id: 'postgres', kind: 'postgres' } as unknown as ServiceInfo;
+    const [seen, other] = redactResult('services.list', [service, plain], member) as ServiceInfo[];
+    expect(seen!.container).toEqual({ scope: 'sandbox', port: 5000, env: { MOTO_KEY: '' }, sandboxEnv: { AWS_ENDPOINT: 'http://localhost:5000' } });
+    expect(other).toBe(plain);
+    expect(redactResult('services.list', [service], admin)).toEqual([service]);
+    const event = eventFor({ type: 'service.updated', service }, member);
+    expect(event?.type === 'service.updated' && event.service.container?.env).toEqual({ MOTO_KEY: '' });
+    expect(eventFor({ type: 'service.updated', service }, admin)).toEqual({ type: 'service.updated', service });
+    expect(service.container?.env?.MOTO_KEY).toBe('secret-1');
   });
 
   it('leaves the results of other methods alone', () => {

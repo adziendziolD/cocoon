@@ -36,7 +36,7 @@ import {
 } from './models.ts';
 import { EnvFileStatus, EnvScopeInfo, EnvScopeRef, EnvTarget, EnvVarInput, ResolvedEnv } from './env.ts';
 import { CronExpression, Schedule, ScheduleOverlap, ScheduleTemplate, TimeZone } from './schedules.ts';
-import { SERVICE_ID, ServiceAdminCredentials, ServiceConnection, ServiceInfo, ServiceKind, SharedService } from './services.ts';
+import { ContainerConfig, SERVICE_ID, ServiceAdminCredentials, ServiceConnection, ServiceInfo, ServiceKind, SharedService } from './services.ts';
 
 /**
  * Partial schema for settings updates. Unlike `.partial()`, it strips field defaults – otherwise every omitted
@@ -340,38 +340,43 @@ export const methods = {
   },
 
 
-  // ── shared services (databases, mocks) ───────────────────────────────────
+  // ── shared services (databases, mocks, containers) ───────────────────────────────────
   'services.list': {
-    description: 'Shared services (databases such as PostgreSQL/MySQL/MongoDB/Redis, mocks such as WireMock/Mailpit) and their status.',
+    description: 'Shared services (databases such as PostgreSQL/MySQL/MongoDB/Redis, mocks such as WireMock/Mailpit, custom containers) and their status.',
     mcp: true,
     params: Empty,
     result: z.array(ServiceInfo),
   },
   'services.add': {
-    description: 'Adds a shared service: "managed" starts a container on the server, "external" connects to an existing server.',
+    description:
+      'Adds a shared service: "managed" starts a container on the server, "external" connects to an existing server; kind "container" runs any image (scope "server": one for all sandboxes, "sandbox": one per sandbox on its localhost).',
     params: z.object({
       kind: ServiceKind,
       id: z.string().regex(SERVICE_ID).optional(),
       label: SharedService.shape.label,
       mode: SharedService.shape.mode.default('managed'),
-      image: z.string().optional(),
+      image: SharedService.shape.image,
       memoryMb: SharedService.shape.memoryMb,
       host: z.string().optional(),
       port: SharedService.shape.port,
       adminUser: z.string().optional(),
       adminPassword: z.string().optional(),
       tls: z.boolean().optional(),
-      attach: z.enum(['all', 'manual']).default('all'),
+      /** Default: "manual" for containers with scope "sandbox" (one container per sandbox), otherwise "all". */
+      attach: z.enum(['all', 'manual']).optional(),
       autoStop: z.boolean().optional(),
+      /** Kind container only. */
+      container: ContainerConfig.optional(),
       /** Also attach to existing sandboxes now (only with attach "all"). */
       attachExisting: z.boolean().default(true),
-      /** Mock services only (WireMock, Mailpit): bind the service to this workspace so only its sandboxes can use it. Default: every sandbox. */
+      /** Mock services (WireMock, Mailpit) and custom containers only: bind the service to this workspace so only its sandboxes can use it. Default: every sandbox. */
       workspaceId: z.string().optional(),
     }),
     result: ServiceInfo,
   },
   'services.update': {
-    description: 'Changes a shared service (label, automatic attachment, external connection data).',
+    description:
+      'Changes a shared service (label, automatic attachment, external connection data; image, memory and settings of custom containers). Omitted fields stay unchanged, except `container`: it replaces the whole container config (send the full object, with the same scope).',
     params: z.object({
       serviceId: z.string(),
       label: z.string().max(80).nullable().optional(),
@@ -382,6 +387,12 @@ export const methods = {
       adminUser: z.string().optional(),
       adminPassword: z.string().optional(),
       tls: z.boolean().optional(),
+      /** Kind container only. */
+      image: SharedService.shape.image,
+      /** Kind container only; null = back to the default (1024). */
+      memoryMb: SharedService.shape.memoryMb.nullable(),
+      /** Kind container only. Replaces the whole config (fields left out are removed); scope must stay the same. */
+      container: ContainerConfig.optional(),
     }),
     result: ServiceInfo,
   },
@@ -409,19 +420,19 @@ export const methods = {
     result: z.array(ServiceConnection),
   },
   'services.attach': {
-    description: 'Attaches a shared service to a sandbox: creates its own database/user and returns the connection. Running agents need a restart to get the env vars.',
+    description: "Attaches a shared service to a sandbox: creates its own database/user (custom containers with scope sandbox: starts the sandbox's own container) and returns the connection. Running agents need a restart to get the env vars.",
     mcp: true,
     params: z.object({ sandboxId: z.string(), serviceId: z.string() }),
     result: ServiceConnection,
   },
   'services.detach': {
-    description: 'Detaches a shared service from a sandbox and drops its database/user (or mock stubs).',
+    description: "Detaches a shared service from a sandbox and drops its database/user (or mock stubs, or removes the sandbox's own container and its data).",
     mcp: true,
     params: z.object({ sandboxId: z.string(), serviceId: z.string() }),
     result: Ok,
   },
   'services.reset': {
-    description: 'Empties the sandbox database of a service (drop and recreate) – a clean slate for tests. Same credentials.',
+    description: 'Empties the sandbox database of a service (drop and recreate) – a clean slate for tests. Same credentials. Custom containers with scope sandbox are recreated with an empty data volume; shared containers cannot be reset.',
     mcp: true,
     params: z.object({ sandboxId: z.string(), serviceId: z.string() }),
     result: ServiceConnection,

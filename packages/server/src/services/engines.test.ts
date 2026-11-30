@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { SERVICE_KINDS, ServiceKind } from '@cocoon/protocol';
-import { ENGINES, mysqlIdent, type SandboxConn } from './engines.ts';
+import { ENGINES, mysqlIdent, pgDropDatabases, type SandboxConn } from './engines.ts';
 
 const conn = (overrides: Partial<SandboxConn> = {}): SandboxConn => ({ host: 'postgres', port: 5432, name: 'sb_abc123', password: 's3cret', ...overrides });
 
@@ -8,26 +8,29 @@ const conn = (overrides: Partial<SandboxConn> = {}): SandboxConn => ({ host: 'po
 const NASTY = 'p@ss:w/rd?#% ü&=+';
 const NASTY_ENCODED = encodeURIComponent(NASTY);
 
+// Custom containers have no fixed port or env names (see describe('container')).
+const KINDS = ServiceKind.options.filter((k) => k !== 'container');
+
 describe('ENGINES', () => {
   it('has an engine for every service kind', () => {
     expect(Object.keys(ENGINES).sort()).toEqual([...ServiceKind.options].sort());
   });
 
-  it.each(ServiceKind.options)('%s: connection env covers the vars documented in SERVICE_KINDS (except DATABASE_URL)', (kind) => {
+  it.each(KINDS)('%s: connection env covers the vars documented in SERVICE_KINDS (except DATABASE_URL)', (kind) => {
     const port = SERVICE_KINDS[kind].port;
     const { env } = ENGINES[kind].connection(conn({ host: kind, port }));
     const documented = SERVICE_KINDS[kind].env.filter((name) => name !== 'DATABASE_URL');
     expect(Object.keys(env).sort()).toEqual([...documented].sort());
   });
 
-  it.each(ServiceKind.options)('%s: instructions mention the given env var', (kind) => {
+  it.each(KINDS)('%s: instructions mention the given env var', (kind) => {
     const text = ENGINES[kind].instructions(conn({ host: kind, port: SERVICE_KINDS[kind].port }), 'COCOON_MY_SVC_URL');
     expect(text).toContain('`$COCOON_MY_SVC_URL`');
     expect(text.startsWith('- **')).toBe(true);
     expect(text).not.toContain('s3cret');
   });
 
-  it.each(ServiceKind.options)('%s: container publishes the kind\'s main port first', (kind) => {
+  it.each(KINDS)('%s: container publishes the kind\'s main port first', (kind) => {
     const spec = ENGINES[kind].container('admin-pw');
     expect(spec.ports[0]).toBe(SERVICE_KINDS[kind].port);
     expect(spec.dataPath).toMatch(/^\//);
@@ -69,7 +72,73 @@ describe('postgres', () => {
   });
 
   it('container sets the admin password and data path', () => {
-    expect(pg.container('pw')).toEqual({ env: { POSTGRES_PASSWORD: 'pw' }, dataPath: '/var/lib/postgresql/data', ports: [5432] });
+    expect(pg.container('pw')).toEqual({ env: { POSTGRES_PASSWORD: 'pw', PGDATA: '/var/lib/postgresql/data' }, dataPath: '/var/lib/postgresql/data', ports: [5432] });
+  });
+});
+
+describe('pgDropDatabases', () => {
+  /** Fake client: answers the ownership query, records every statement, optionally fails one. */
+  const client = (owned: string[], fail?: RegExp) => {
+    const sql: string[] = [];
+    const query = vi.fn(async (text: string) => {
+      sql.push(text);
+      if (fail?.test(text)) throw new Error('boom');
+      return { rows: text.startsWith('SELECT d.datname') ? owned.map((datname) => ({ datname })) : [] };
+    });
+    return { client: { query } as never, sql };
+  };
+
+  it('locks new logins out, ends sessions, then drops (no WITH (FORCE), which needs PostgreSQL 13)', async () => {
+    const { client: c, sql } = client(['sb_1', 'sb_1_test']);
+    await pgDropDatabases(c, 'sb_1');
+    expect(sql.slice(1)).toEqual([
+      'ALTER DATABASE "sb_1" ALLOW_CONNECTIONS false',
+      expect.stringContaining('pg_terminate_backend'),
+      'DROP DATABASE IF EXISTS "sb_1"',
+      'ALTER DATABASE "sb_1_test" ALLOW_CONNECTIONS false',
+      expect.stringContaining('pg_terminate_backend'),
+      'DROP DATABASE IF EXISTS "sb_1_test"',
+    ]);
+    expect(sql.join('\n')).not.toContain('FORCE');
+  });
+
+  it('does nothing more without owned databases', async () => {
+    const { client: c, sql } = client([]);
+    await pgDropDatabases(c, 'sb_1');
+    expect(sql).toHaveLength(1);
+  });
+
+  it('allows connections again when the drop fails, and rethrows', async () => {
+    const { client: c, sql } = client(['sb_1'], /^DROP/);
+    await expect(pgDropDatabases(c, 'sb_1')).rejects.toThrow('boom');
+    expect(sql.at(-1)).toBe('ALTER DATABASE "sb_1" ALLOW_CONNECTIONS true');
+  });
+});
+
+describe('container', () => {
+  const engine = ENGINES.container;
+  const config = { scope: 'sandbox' as const, port: 5000, extraPorts: [5001], entrypoint: ['sh', '/opt/start.sh'], command: ['--x'], env: { A: '1' }, sandboxEnv: { AWS_S3_ENDPOINT: 'http://localhost:5000', SECRETISH: 'v4lue' } };
+  const sidecar = (overrides: Partial<SandboxConn> = {}) => conn({ host: 'localhost', port: 5000, container: { label: 'moto', image: 'docker.io/motoserver/moto:5.2.3', config }, ...overrides });
+
+  it('builds the container from the config', () => {
+    expect(engine.container('', config)).toEqual({ env: { A: '1' }, entrypoint: ['sh', '/opt/start.sh'], cmd: ['--x'], dataPath: undefined, ports: [5000, 5001] });
+    expect(() => engine.container('')).toThrow();
+  });
+
+  it('hands the sandbox env and host:port without a scheme to the sandbox', () => {
+    expect(engine.connection(sidecar())).toEqual({ url: 'localhost:5000', env: config.sandboxEnv });
+  });
+
+  it('instructions list env keys, never values', () => {
+    const text = engine.instructions(sidecar(), 'COCOON_MOTO_URL');
+    expect(text.startsWith('- **moto**')).toBe(true);
+    expect(text).toContain('`localhost:5000` (`$COCOON_MOTO_URL`)');
+    expect(text).toContain('`localhost:5001`');
+    expect(text).toContain('`AWS_S3_ENDPOINT`');
+    expect(text).not.toContain('v4lue');
+    expect(text).toContain('not in `ps`');
+    const shared = engine.instructions(sidecar({ host: 'kv', container: { label: 'kv', image: 'redis', config: { scope: 'server', port: 5000 } } }), 'COCOON_KV_URL');
+    expect(shared).toContain('shared with other sandboxes at `kv:5000`');
   });
 });
 

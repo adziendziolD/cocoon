@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ApiProvider, defaultMaxOutput, MAX_FIX_ROUNDS, MAX_LOOP_ITERATIONS, methods, ModelInfo, PROVIDER_PRESETS, Settings, SharedService, StageLoop, WorkflowStage, WorkspaceReview } from './index.ts';
+import { ApiProvider, ContainerConfig, defaultMaxOutput, MAX_FIX_ROUNDS, MAX_LOOP_ITERATIONS, methods, ModelInfo, PROVIDER_PRESETS, SERVICE_PRESETS, Settings, SharedService, StageLoop, WorkflowStage, WorkspaceReview } from './index.ts';
 
 describe('defaultMaxOutput', () => {
   it('is a quarter of the context window', () => {
@@ -82,6 +82,46 @@ describe('SharedService', () => {
     expect(SharedService.safeParse({ ...base, port: 65536 }).success).toBe(false);
     expect(SharedService.safeParse({ ...base, memoryMb: 64 }).success).toBe(false);
     expect(SharedService.safeParse({ ...base, mode: 'cloud' }).success).toBe(false);
+  });
+});
+
+describe('ContainerConfig', () => {
+  const ok = (c: object) => ContainerConfig.safeParse({ port: 5000, ...c }).success;
+
+  it('accepts a minimal config with scope server', () => {
+    expect(ContainerConfig.parse({ port: 5000 })).toEqual({ scope: 'server', port: 5000 });
+  });
+
+  it('rejects bad ports, paths, env names and too many files', () => {
+    expect(ok({ port: 0 })).toBe(false);
+    expect(ok({ port: 65536 })).toBe(false);
+    expect(ok({ extraPorts: [0] })).toBe(false);
+    expect(ok({ dataPath: '/data/db' })).toBe(true);
+    for (const dataPath of ['data', '//data', '/data/', '/data//db', '/data/../etc', '/./data', '/', '']) expect(ok({ dataPath }), dataPath).toBe(false);
+    expect(ok({ env: { '1A': 'x' } })).toBe(false);
+    expect(ok({ env: { 'A-B': 'x' } })).toBe(false);
+    expect(ok({ sandboxEnv: { AWS_ENDPOINT_URL: 'http://localhost:5000' } })).toBe(true);
+    expect(ok({ sandboxEnv: { COCOON_X: 'x' } })).toBe(false);
+    expect(ok({ sandboxEnv: { HTTP_PROXY: 'x' } })).toBe(false);
+    expect(ok({ entrypoint: [] })).toBe(false);
+    const file = { from: '/workspace/a', to: '/etc/a' };
+    expect(ok({ files: Array(10).fill(file) })).toBe(true);
+    expect(ok({ files: Array(11).fill(file) })).toBe(false);
+  });
+
+  it('old services without container still parse', () => {
+    expect(SharedService.parse({ id: 'db', kind: 'postgres', mode: 'managed', createdAt: 'x' })).not.toHaveProperty('container');
+  });
+
+  it('presets are valid', () => {
+    for (const [id, { image, container }] of Object.entries(SERVICE_PRESETS)) {
+      expect(methods['services.add'].params.safeParse({ kind: 'container', image, container }).success, id).toBe(true);
+    }
+  });
+
+  it('services.add leaves attach to the server (manual for scope sandbox)', () => {
+    expect(methods['services.add'].params.parse({ kind: 'postgres' })).not.toHaveProperty('attach');
+    expect(methods['services.add'].params.safeParse({ kind: 'container', image: 'x'.repeat(256), container: { port: 1 } }).success).toBe(false);
   });
 });
 

@@ -28,6 +28,8 @@ export interface SandboxHooks {
   created?(record: SandboxRecord, requestedServices: string[] | undefined): Promise<void>;
   /** After a stopped sandbox was started again. Must not throw. */
   started?(record: SandboxRecord): Promise<void>;
+  /** Before a sandbox is stopped (containers sharing its network go first). Must not throw. */
+  stopping?(record: SandboxRecord): Promise<void>;
   /** After a sandbox was moved to another workspace (or out of its workspace). Must not throw. */
   moved?(record: SandboxRecord): Promise<void>;
   /** Before the sandbox is removed. Must not throw. */
@@ -184,7 +186,14 @@ export class SandboxManager {
 
   async stop(id: string): Promise<Sandbox> {
     const record = this.record(id);
-    if (record.handle) await this.driver.stop(record.handle);
+    for (const hooks of this.hooks) await hooks.stopping?.(record);
+    try {
+      if (record.handle) await this.driver.stop(record.handle);
+    } catch (err) {
+      // Still running: what the stopping hooks took down comes back (sidecars).
+      for (const hooks of this.hooks) await hooks.started?.(record);
+      throw err;
+    }
     record.status = 'stopped';
     this.save(record);
     return publicSandbox(record);

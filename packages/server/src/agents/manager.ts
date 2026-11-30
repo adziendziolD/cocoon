@@ -31,6 +31,22 @@ import { t } from '../i18n.ts';
 
 const SNAPSHOT_LINES = 60;
 
+/**
+ * Precedence of an agent's env (later wins): workspace → repository → sandbox variables, shared services, agent type,
+ * credentials/provider wiring, explicit. Services come early: a service's sandbox env (e.g. a mock AWS key for an AWS
+ * emulator) must not break the agent's own provider wiring.
+ */
+export function agentEnvLayers(layers: {
+  variables: Record<string, string>;
+  services: Record<string, string>;
+  profile: Record<string, string>;
+  credentials: Record<string, string>;
+  ids: Record<string, string>;
+  explicit?: Record<string, string>;
+}): Record<string, string> {
+  return { ...layers.variables, ...layers.services, ...layers.profile, ...layers.credentials, ...layers.ids, ...layers.explicit };
+}
+
 export class AgentManager {
   private readonly detectors = new Map<string, StatusDetector>();
   private timer?: NodeJS.Timeout;
@@ -94,17 +110,14 @@ export class AgentManager {
       }
     }
 
-    // Precedence (later wins): workspace → repository → sandbox variables, agent type, credentials/provider wiring, explicit.
-    const env: Record<string, string> = {
-      ...this.envs.injectedEnv(sandbox),
-      ...profile.env,
-      ...this.secretEnv(profile, sandbox, wiring.kinds, wiring.grants),
-      ...wiring.env,
-      ...(await this.services.agentEnv(sandbox.id)),
-      COCOON_AGENT_ID: id,
-      COCOON_SANDBOX_ID: sandbox.id,
-      ...params.env,
-    };
+    const env = agentEnvLayers({
+      variables: this.envs.injectedEnv(sandbox),
+      services: await this.services.agentEnv(sandbox.id),
+      profile: profile.env,
+      credentials: { ...this.secretEnv(profile, sandbox, wiring.kinds, wiring.grants), ...wiring.env },
+      ids: { COCOON_AGENT_ID: id, COCOON_SANDBOX_ID: sandbox.id },
+      explicit: params.env,
+    });
     if (wiring.grants.size) {
       const grants = [...new Set([...(sandbox.grants ?? []), ...wiring.grants])];
       if (grants.length !== (sandbox.grants ?? []).length) {

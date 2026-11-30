@@ -16,12 +16,19 @@ export function KeyValueEditor({
   keyPlaceholder = 'NAME',
   valuePlaceholder,
   addLabel,
+  separator = '=',
+  keyLabel,
+  valueLabel,
 }: {
   rows: KeyValueRow[];
   onChange: (rows: KeyValueRow[]) => void;
   keyPlaceholder?: string;
   valuePlaceholder?: string;
   addLabel?: string;
+  separator?: string;
+  /** Accessible names of the inputs; default: the placeholders. */
+  keyLabel?: string;
+  valueLabel?: string;
 }) {
   const t = useT();
   const update = (i: number, idx: 0 | 1, value: string) => onChange(rows.map((r, j) => (j === i ? ((idx === 0 ? [value, r[1]] : [r[0], value]) as KeyValueRow) : r)));
@@ -29,9 +36,9 @@ export function KeyValueEditor({
     <div className="space-y-2">
       {rows.map(([k, v], i) => (
         <div key={i} className="flex items-center gap-2">
-          <Input value={k} onChange={(e) => update(i, 0, e.target.value)} placeholder={keyPlaceholder} className="w-2/5 font-mono" />
-          <span className="text-fg-subtle">=</span>
-          <Input value={v} onChange={(e) => update(i, 1, e.target.value)} placeholder={valuePlaceholder ?? t('common.value')} className="flex-1 font-mono" />
+          <Input value={k} onChange={(e) => update(i, 0, e.target.value)} placeholder={keyPlaceholder} aria-label={keyLabel ?? keyPlaceholder} className="min-w-0 basis-2/5 font-mono" />
+          <span aria-hidden className="text-fg-subtle">{separator}</span>
+          <Input value={v} onChange={(e) => update(i, 1, e.target.value)} placeholder={valuePlaceholder ?? t('common.value')} aria-label={valueLabel ?? valuePlaceholder ?? t('common.value')} className="min-w-0 flex-1 font-mono" />
           <IconButton label={t('common.remove')} icon={<Trash2 className="size-4" />} onClick={() => onChange(rows.filter((_, j) => j !== i))} />
         </div>
       ))}

@@ -1,5 +1,7 @@
 import { randomBytes } from 'node:crypto';
+import net from 'node:net';
 import {
+  ContainerConfig,
   SERVICE_IDLE_MINUTES,
   SERVICE_KINDS,
   type MethodParams,
@@ -15,14 +17,14 @@ import { PROXY_HOST, type EgressManager, type Relay } from '../egress.ts';
 import { CocoonError, notFound } from '../errors.ts';
 import type { EventBus } from '../events.ts';
 import { t } from '../i18n.ts';
-import { scoped } from '../instance.ts';
+import { qualifyImage } from '../images.ts';
 import { DockerDriver, ignoreStatus, INTERNAL_NETWORK, statusOf } from '../sandbox/docker.ts';
 import type { SandboxDriver } from '../sandbox/driver.ts';
 import type { SandboxManager } from '../sandbox/manager.ts';
 import type { SandboxRecord, SandboxServiceDb, ServiceRecord, Store } from '../store.ts';
 import { ENGINES, type AdminConn, type SandboxConn } from './engines.ts';
+import { commandReady, configHash, CONTAINER_HARDENING, CONTAINER_PREFIX, containerLogs, Sidecars } from './sidecars.ts';
 
-const CONTAINER_PREFIX = scoped('cocoon-svc') + '-';
 const RELAY_BASE_PORT = 20000;
 const READY_TIMEOUT_MS = 120_000;
 /** Idle time before a managed service is paused (COCOON_SERVICE_IDLE_MINUTES overrides the default). */
@@ -48,12 +50,38 @@ const errorText = (err: unknown): string => {
 /** Identifier-safe per-sandbox name for databases, users and prefixes. */
 export const sandboxDbName = (sandboxId: string) => sandboxId.toLowerCase().replace(/[^a-z0-9_]/g, '_');
 
+/** Custom containers that run once per sandbox, in its network namespace (see sidecars.ts). */
+const sandboxScoped = (r: ServiceRecord | undefined) => r?.kind === 'container' && r.container?.scope === 'sandbox';
+/** Sidecars that start or recover in the background at the same time (each may pull, copy and wait for readiness). */
+const SIDECAR_CONCURRENCY = 3;
+
+/**
+ * Whether something accepts a connection on 127.0.0.1:port and keeps it open for a moment. Docker's port proxy accepts
+ * first and closes when nothing listens in the container, so a mere connect would not do.
+ */
+export function holdsConnection(port: number, host = '127.0.0.1'): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = net.connect(port, host);
+    let timer: NodeJS.Timeout | undefined;
+    const done = (ok: boolean) => {
+      clearTimeout(timer);
+      socket.destroy();
+      resolve(ok);
+    };
+    socket.once('connect', () => (timer = setTimeout(() => done(true), 300)));
+    socket.once('error', () => done(false));
+    socket.once('close', () => done(false));
+    socket.setTimeout(5000, () => done(false));
+  });
+}
+
 const envKey = (serviceId: string) => serviceId.toUpperCase().replace(/[^A-Z0-9]/g, '_');
 const shellQuote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
 
 /**
- * Shared services (databases, mocks): runs managed containers or connects to external servers, gives every
- * attached sandbox its own database/user and hands the connection to agents (env vars + instruction files).
+ * Shared services (databases, mocks, custom containers): runs managed containers or connects to external servers, gives
+ * every attached sandbox its own database/user (or its own container) and hands the connection to agents (env vars +
+ * instruction files).
  */
 export class ServiceManager {
   private readonly runtime = new Map<string, Runtime>();
@@ -62,6 +90,15 @@ export class ServiceManager {
   private readonly idleSince = new Map<string, number>();
   private idleTimer?: NodeJS.Timeout;
   private readonly docker?: DockerDriver;
+  private readonly sidecars?: Sidecars;
+  /** Sandboxes being stopped or deleted: their sidecars are no longer wanted. */
+  private readonly closing = new Set<string>();
+  /** Background sidecar syncs, queued or running ("service/sandbox"), and the queue of the concurrency limit. */
+  private readonly syncing = new Set<string>();
+  /** Pairs asked for again while their background sync ran (e.g. the config changed): synced once more afterwards. */
+  private readonly rerun = new Set<string>();
+  private readonly waiting: (() => void)[] = [];
+  private active = 0;
 
   constructor(
     driver: SandboxDriver,
@@ -72,10 +109,12 @@ export class ServiceManager {
     private readonly log: (msg: string, err?: unknown) => void,
   ) {
     this.docker = driver instanceof DockerDriver ? driver : undefined;
+    this.sidecars = this.docker && new Sidecars({ docker: this.docker, sandboxes, log });
     egress.setRelaySource(() => this.relays());
     sandboxes.addHooks({
       created: (record, requested) => this.onSandboxCreated(record, requested),
       started: (record) => this.wake(record),
+      stopping: (record) => this.onSandboxStopping(record),
       deleting: (record) => this.onSandboxDeleting(record),
       moved: (record) => this.onSandboxMoved(record),
     });
@@ -85,12 +124,20 @@ export class ServiceManager {
   async start(): Promise<void> {
     for (const record of this.store.services()) {
       if (record.mode === 'external') void this.check(record.id);
+      // Per-sandbox containers: only the image is the service's own (pulled here); the sidecars are synced below.
+      else if (sandboxScoped(record)) {
+        if (record.desired !== 'stopped') void this.ensureRunning(record.id).catch(() => undefined);
+        else this.setRuntime(record, { status: 'stopped' });
+      }
       // Paused services stay paused until a sandbox needs them.
       else if (record.desired !== 'stopped' && (!this.autoStops(record) || this.inUse(record.id))) void this.ensureRunning(record.id).catch(() => undefined);
       else void this.refreshContainerState(record).catch((err) => this.log('services: refresh failed', err));
     }
     this.idleTimer = setInterval(() => void this.checkIdle().catch((err) => this.log('services: idle check failed', err)), IDLE_CHECK_MS);
     this.idleTimer.unref();
+    // After a restart every sidecar gets another chance, also the failed ones.
+    this.syncAllSidecars(true);
+    void this.sweepSidecars();
   }
 
   /**
@@ -99,7 +146,7 @@ export class ServiceManager {
    */
   private async checkIdle(): Promise<void> {
     for (const record of this.store.services()) {
-      if (record.mode !== 'managed' || record.desired === 'stopped') continue;
+      if (record.mode !== 'managed' || record.desired === 'stopped' || sandboxScoped(record)) continue;
       const status = this.runtime.get(record.id)?.status;
       if (this.inUse(record.id)) {
         this.idleSince.delete(record.id);
@@ -110,8 +157,12 @@ export class ServiceManager {
       const since = this.idleSince.get(record.id) ?? Date.now();
       this.idleSince.set(record.id, since);
       if (Date.now() - since < IDLE_MS) continue;
-      await this.pause(record);
+      await this.pause(record).catch((err) => this.log(`service ${record.id}: pause failed`, err));
     }
+    // Heals sidecars that crashed or sit in a stale network namespace (Docker restarted the sandbox); failed ones wait
+    // for an explicit retry, a sandbox start or a server restart.
+    this.syncAllSidecars(false);
+    await this.sweepSidecars();
   }
 
   private async pause(record: ServiceRecord): Promise<void> {
@@ -125,15 +176,20 @@ export class ServiceManager {
 
   /** Starts the paused services of a sandbox that was started again (in the background). */
   private async wake(sandbox: SandboxRecord): Promise<void> {
+    this.closing.delete(sandbox.id);
     for (const serviceId of sandbox.services ?? []) {
       const record = this.store.service(serviceId);
+      if (sandboxScoped(record)) {
+        this.syncInBackground(serviceId, sandbox.id);
+        continue;
+      }
       if (record) await this.link(record, sandbox).catch((err) => this.log(`service ${serviceId}: connecting ${sandbox.id} failed`, err));
       if (record?.mode === 'managed' && record.desired !== 'stopped') void this.ensureRunning(serviceId).catch((err) => this.log(`service ${serviceId}: wake failed`, err));
     }
   }
 
   private autoStops(record: ServiceRecord): boolean {
-    return record.mode === 'managed' && record.autoStop !== false;
+    return record.mode === 'managed' && record.autoStop !== false && !sandboxScoped(record);
   }
 
   /** Whether a running (or starting) sandbox has this service attached. */
@@ -146,35 +202,44 @@ export class ServiceManager {
   }
 
   async add(input: MethodParams<'services.add'>): Promise<ServiceInfo> {
-    const params = { ...input, mode: input.mode ?? 'managed', attach: input.attach ?? 'all', attachExisting: input.attachExisting ?? true };
+    // Parsed again for direct callers: the defaults (scope) apply.
+    const container = input.container && ContainerConfig.parse(input.container);
+    const perSandbox = input.kind === 'container' && container?.scope === 'sandbox';
+    // One container per sandbox for every sandbox of every workspace is rarely meant: those are attached by hand.
+    const params = { ...input, container, mode: input.mode ?? 'managed', attach: input.attach ?? (perSandbox ? 'manual' : 'all'), attachExisting: input.attachExisting ?? true };
     const kind = SERVICE_KINDS[params.kind];
     if (params.mode === 'managed' && !this.docker) throw new CocoonError('bad_request', t('error.serviceNeedsContainers'));
-    if (params.mode === 'external' && kind.category === 'mock') throw new CocoonError('bad_request', t('error.serviceMockManagedOnly'));
+    if (params.mode === 'external' && kind.category !== 'database') throw new CocoonError('bad_request', t('error.serviceMockManagedOnly'));
     if (params.mode === 'external' && !params.host) throw new CocoonError('bad_request', t('error.serviceHostRequired'));
     if (params.workspaceId) {
-      if (kind.category !== 'mock') throw new CocoonError('bad_request', t('error.serviceWorkspaceMockOnly'));
+      if (kind.category === 'database') throw new CocoonError('bad_request', t('error.serviceWorkspaceMockOnly'));
       if (!this.store.workspace(params.workspaceId)) throw notFound('Workspace', params.workspaceId);
     }
     const id = params.id ?? this.freeId(params.kind);
     if (this.store.service(id)) throw new CocoonError('conflict', t('error.serviceIdTaken', { id }));
-    if (params.image && !kind.images.some((i) => i.ref === params.image) && !/^[\w./:@-]+$/.test(params.image)) {
-      throw new CocoonError('bad_request', t('error.invalidImage', { image: params.image }));
-    }
+    if (params.kind === 'container') this.validateContainer(params.container, params.image);
+    else if (params.container) throw new CocoonError('bad_request', t('error.serviceContainerOnly'));
+    const image = this.imageRef(params.kind, params.image);
     // A kept data volume was initialised with the old admin password and only accepts that one.
     const retained = params.mode === 'managed' ? this.store.retainedService(id) : undefined;
-    const adminPassword = retained?.kind === params.kind ? retained.adminPassword : randomBytes(18).toString('hex');
+    if (retained?.kind === params.kind && retained.image && qualifyImage(retained.image) !== image) {
+      throw new CocoonError('bad_request', t('error.serviceRetainedImage', { service: id, image: retained.image }));
+    }
+    const adminPassword = params.kind === 'container' ? undefined : retained?.kind === params.kind && retained.adminPassword ? retained.adminPassword : randomBytes(18).toString('hex');
     const record: ServiceRecord = {
       id,
       kind: params.kind,
       label: params.label,
       mode: params.mode,
       attach: params.attach,
-      autoStop: params.mode === 'managed' ? (params.autoStop ?? true) : undefined,
-      // Only an explicit workspace binds a mock service (see servesSandbox()).
+      // Per-sandbox containers start and stop with their sandboxes.
+      autoStop: params.mode === 'managed' && !perSandbox ? (params.autoStop ?? true) : undefined,
+      // Only an explicit workspace binds a service (see servesSandbox()).
       workspaceId: params.workspaceId,
+      container: params.container,
       createdAt: new Date().toISOString(),
       ...(params.mode === 'managed'
-        ? { image: params.image ?? kind.images[0]!.ref, memoryMb: params.memoryMb, adminPassword, desired: 'running' as const }
+        ? { image, memoryMb: params.memoryMb, adminPassword, desired: 'running' as const }
         : {
             host: params.host,
             port: params.port ?? kind.port,
@@ -213,9 +278,26 @@ export class ServiceManager {
 
   async update(params: MethodParams<'services.update'>): Promise<ServiceInfo> {
     const record = this.record(params.serviceId);
+    const containerChange = params.image !== undefined || params.memoryMb !== undefined || params.container !== undefined;
+    const container = params.container ? ContainerConfig.parse(params.container) : record.container;
+    // Everything is checked before the first field changes: the record is live.
+    let image = record.image;
+    if (containerChange) {
+      if (record.kind !== 'container') throw new CocoonError('bad_request', t('error.serviceContainerOnly'));
+      if ((container?.scope ?? 'server') !== (record.container?.scope ?? 'server')) throw new CocoonError('bad_request', t('error.serviceScopeFixed'));
+      if (params.image !== undefined) image = this.imageRef('container', params.image);
+      this.validateContainer(container, image);
+    }
+    const hashBefore = configHash(record);
     if (params.label !== undefined) record.label = params.label ?? undefined;
     if (params.attach) record.attach = params.attach;
-    if (params.autoStop !== undefined && record.mode === 'managed') record.autoStop = params.autoStop;
+    if (params.autoStop !== undefined && record.mode === 'managed' && !sandboxScoped(record)) record.autoStop = params.autoStop;
+    if (containerChange) {
+      record.image = image;
+      // null: back to the default.
+      if (params.memoryMb !== undefined) record.memoryMb = params.memoryMb ?? undefined;
+      record.container = container;
+    }
     if (record.mode === 'external') {
       if (params.host !== undefined) record.host = params.host;
       if (params.port !== undefined) record.port = params.port;
@@ -226,8 +308,50 @@ export class ServiceManager {
     this.store.putService(record);
     this.egress.writePolicy();
     if (record.mode === 'external') await this.check(record.id);
+    // The edit dialog always sends the whole config: only a real change recreates the container.
+    const recreated = containerChange && configHash(record) !== hashBefore;
+    if (recreated) await this.recreate(record);
     this.publish(record);
+    // Port, label and sandbox env end up in services.env and the agent notes (a failing new sidecar rewrites them again).
+    if (recreated || params.label !== undefined || record.mode === 'external') {
+      for (const s of this.attachedSandboxes(record.id)) void this.writeSandboxFiles(s.id).catch((err) => this.log(`services: writing env into ${s.id} failed`, err));
+    }
     return this.info(record);
+  }
+
+  /** Applies a changed container config: sidecars are recreated (their config hash differs), a shared container too. */
+  private async recreate(record: ServiceRecord): Promise<void> {
+    if (sandboxScoped(record)) {
+      if (record.desired !== 'stopped') void this.ensureRunning(record.id).then(() => this.syncAllSidecars(true), (err) => this.log(`service ${record.id}: ${errorText(err)}`));
+      return;
+    }
+    if (!this.docker) return;
+    await this.starting.get(record.id)?.catch(() => undefined);
+    // The data volume stays.
+    await ignoreStatus(404, () => this.docker!.docker.getContainer(this.containerName(record.id)).remove({ force: true, v: true }));
+    this.setRuntime(record, { status: record.desired === 'stopped' ? 'stopped' : 'starting', hostPorts: {}, error: undefined, version: undefined });
+    if (record.desired !== 'stopped') void this.ensureRunning(record.id).catch((err) => this.log(`service ${record.id}: ${errorText(err)}`));
+  }
+
+  /** Cross-field rules of a custom container (the schema checks each field). */
+  private validateContainer(c: ContainerConfig | undefined, image: string | undefined): void {
+    if (!c || !image) throw new CocoonError('bad_request', t('error.serviceContainerConfig'));
+    if (c.files?.length && c.scope !== 'sandbox') throw new CocoonError('bad_request', t('error.serviceFilesSandboxOnly'));
+    const ports = [c.port, ...(c.extraPorts ?? [])];
+    const port = ports.find((p, i) => ports.indexOf(p) !== i);
+    if (port) throw new CocoonError('bad_request', t('error.servicePortsDuplicate', { port }));
+    const targets = (c.files ?? []).map((f) => f.to);
+    const path = targets.find((p, i) => targets.indexOf(p) !== i);
+    if (path) throw new CocoonError('bad_request', t('error.serviceFilesDuplicate', { path }));
+  }
+
+  /** The image to store: a catalog ref as it is, anything else checked and with its registry spelled out. */
+  private imageRef(kind: ServiceKind, image: string | undefined): string | undefined {
+    const catalog = SERVICE_KINDS[kind].images;
+    if (!image) return catalog[0]?.ref;
+    if (catalog.some((i) => i.ref === image)) return image;
+    if (!/^[\w./:@-]+$/.test(image)) throw new CocoonError('bad_request', t('error.invalidImage', { image }));
+    return qualifyImage(image);
   }
 
   async remove(serviceId: string, deleteData: boolean): Promise<void> {
@@ -237,14 +361,16 @@ export class ServiceManager {
       await this.detach(sandbox.id, serviceId).catch((err) => this.log(`service ${serviceId}: detach ${sandbox.id} failed`, err));
     }
     if (record.mode === 'managed' && this.docker) {
-      await ignoreStatus(404, () => this.docker!.docker.getContainer(this.containerName(serviceId)).remove({ force: true }));
+      // v: anonymous volumes of the image (VOLUME), not the named data volume.
+      await ignoreStatus(404, () => this.docker!.docker.getContainer(this.containerName(serviceId)).remove({ force: true, v: true }));
       if (deleteData) await ignoreStatus(404, () => this.docker!.docker.getVolume(this.volumeName(serviceId)).remove());
       await this.docker.removeNetwork(this.networkName(serviceId)).catch((err) => this.log(`service ${serviceId}: removing its network failed`, err));
     }
     if (record.mode === 'managed') {
-      // Keeping the data only makes sense if the password it was created with is kept as well (see add()).
-      if (deleteData || !record.adminPassword) this.store.deleteRetainedService(serviceId);
-      else this.store.putRetainedService({ id: serviceId, kind: record.kind, adminPassword: record.adminPassword, removedAt: new Date().toISOString() });
+      // Keeping the data only makes sense if the password it was created with is kept as well (see add()). Per-sandbox
+      // containers keep nothing on the server: their volumes went with the detach above.
+      if (deleteData || sandboxScoped(record) || (!record.adminPassword && record.kind !== 'container')) this.store.deleteRetainedService(serviceId);
+      else this.store.putRetainedService({ id: serviceId, kind: record.kind, adminPassword: record.adminPassword, image: record.image, removedAt: new Date().toISOString() });
     }
     this.store.deleteService(serviceId);
     this.runtime.delete(serviceId);
@@ -258,6 +384,7 @@ export class ServiceManager {
       record.desired = 'running';
       this.store.putService(record);
       await this.ensureRunning(serviceId);
+      if (sandboxScoped(record)) for (const sandbox of this.attachedSandboxes(serviceId)) this.syncInBackground(serviceId, sandbox.id);
     } else await this.check(serviceId);
     return this.info(this.record(serviceId));
   }
@@ -267,9 +394,13 @@ export class ServiceManager {
     if (record.mode !== 'managed' || !this.docker) throw new CocoonError('bad_request', t('error.serviceNotManaged'));
     record.desired = 'stopped';
     this.store.putService(record);
-    await ignoreStatus(304, () => this.docker!.docker.getContainer(this.containerName(serviceId)).stop({ t: 10 })).catch((err) => {
-      if (statusOf(err) !== 404) throw err;
-    });
+    if (sandboxScoped(record)) {
+      for (const sandbox of this.attachedSandboxes(serviceId)) await this.sidecars?.stop(serviceId, sandbox.id).catch((err) => this.log(`service ${serviceId}: stopping the container of ${sandbox.id} failed`, err));
+    } else {
+      await ignoreStatus(304, () => this.docker!.docker.getContainer(this.containerName(serviceId)).stop({ t: 10 })).catch((err) => {
+        if (statusOf(err) !== 404) throw err;
+      });
+    }
     this.setRuntime(record, { status: 'stopped', error: undefined });
     return this.info(record);
   }
@@ -277,8 +408,9 @@ export class ServiceManager {
   /** Checks the admin connection and updates the status. */
   async check(serviceId: string): Promise<{ ok: boolean; version?: string; error?: string }> {
     const record = this.record(serviceId);
+    if (sandboxScoped(record)) throw new CocoonError('bad_request', t('error.serviceSandboxScoped', { service: this.label(record) }));
     try {
-      const version = await ENGINES[record.kind].test(this.adminConn(record));
+      const version = record.kind === 'container' ? await this.containerReady(record) : await ENGINES[record.kind].test(this.adminConn(record));
       this.setRuntime(record, { status: 'running', version, error: undefined });
       return { ok: true, version };
     } catch (err) {
@@ -293,7 +425,7 @@ export class ServiceManager {
     const admin = this.adminConn(record);
     const kind = SERVICE_KINDS[record.kind];
     const auth = admin.user || admin.password ? `${encodeURIComponent(admin.user ?? '')}:${encodeURIComponent(admin.password ?? '')}@` : '';
-    const scheme = { postgres: 'postgresql', mysql: 'mysql', mongodb: 'mongodb', redis: 'redis', wiremock: 'http', mailpit: 'smtp' }[record.kind];
+    const scheme = { postgres: 'postgresql', mysql: 'mysql', mongodb: 'mongodb', redis: 'redis', wiremock: 'http', mailpit: 'smtp', container: 'tcp' }[record.kind];
     const suffix = record.kind === 'mongodb' ? '/?authSource=admin' : record.kind === 'wiremock' ? '/__admin' : '';
     return {
       host: admin.host,
@@ -318,6 +450,7 @@ export class ServiceManager {
 
   async attach(sandboxId: string, serviceId: string): Promise<ServiceConnection> {
     const record = this.record(serviceId);
+    if (sandboxScoped(record)) return this.attachSidecar(sandboxId, record);
     let sandbox = this.sandboxes.record(sandboxId);
     if (sandbox.network === 'none') throw new CocoonError('bad_request', t('error.serviceNoNetwork'));
     this.requireWorkspace(record, sandbox);
@@ -352,12 +485,15 @@ export class ServiceManager {
     const sandbox = this.sandboxes.record(sandboxId);
     const record = this.store.service(serviceId);
     const db = sandbox.serviceDbs?.[serviceId];
-    if (record && db) {
+    // Containers own nothing inside a shared service: nothing to clean up, no need to wake a paused one.
+    if (record && db && record.kind !== 'container') {
       if (record.desired !== 'stopped') await this.ensureRunning(serviceId).catch(() => undefined); // a paused service is woken for the cleanup
       await Promise.resolve().then(() => ENGINES[record.kind].deprovision(this.adminConn(record), db.name)).catch((err) => this.log(`service ${serviceId}: cleanup for ${sandboxId} failed`, err));
     }
     const { [serviceId]: _removed, ...rest } = sandbox.serviceDbs ?? {};
+    // Membership goes first: a sync queued meanwhile must not create the sidecar again.
     this.sandboxes.update(sandboxId, { services: (sandbox.services ?? []).filter((id) => id !== serviceId), serviceDbs: rest });
+    if (sandboxScoped(record)) await this.sidecars?.remove(serviceId, sandboxId).catch((err) => this.log(`service ${serviceId}: removing the container of ${sandboxId} failed`, err));
     if (record) await this.unlink(record, sandbox);
     if (record) this.publish(record);
     await this.writeSandboxFiles(sandboxId).catch(() => undefined);
@@ -368,6 +504,13 @@ export class ServiceManager {
     const sandbox = this.sandboxes.record(sandboxId);
     const db = sandbox.serviceDbs?.[serviceId];
     if (!db) throw new CocoonError('bad_request', t('error.serviceNotAttached', { service: this.label(record) }));
+    if (record.kind === 'container') {
+      if (!sandboxScoped(record)) throw new CocoonError('bad_request', t('error.serviceNoReset', { service: this.label(record) }));
+      // Container and data volume go; the sync creates both again.
+      await this.sidecars?.remove(serviceId, sandboxId);
+      await this.syncSidecar(serviceId, sandboxId);
+      return this.connection(record, this.sandboxes.record(sandboxId), db);
+    }
     await this.ensureRunning(serviceId);
     await ENGINES[record.kind].reset(this.adminConn(record), db.name, db.password);
     return this.connection(record, sandbox, db);
@@ -381,8 +524,14 @@ export class ServiceManager {
     const sandbox = this.sandboxes.record(sandboxId);
     if (!sandbox.services?.length) return {};
     for (const serviceId of sandbox.services) {
-      if (!this.store.service(serviceId)) continue;
+      const record = this.store.service(serviceId);
+      if (!record) continue;
       const db = sandbox.serviceDbs?.[serviceId];
+      // A healthy sidecar costs two inspects; a failed one waits for an explicit retry (it could block for minutes).
+      if (sandboxScoped(record)) {
+        if (db && !db.error) await this.syncSidecar(serviceId, sandboxId).catch((err) => this.log(`service ${serviceId}: starting it for ${sandboxId} failed`, err));
+        continue;
+      }
       // Paused services are started before the agent so it finds them ready.
       if (db && !db.error) {
         const started = await this.ensureRunning(serviceId).then(() => true, (err) => (this.log(`service ${serviceId}: start failed`, err), false));
@@ -396,9 +545,141 @@ export class ServiceManager {
     return this.envFor(this.sandboxes.record(sandboxId));
   }
 
+  // ── per-sandbox containers (sidecars) ─────────────────────────────────────────
+
+  /** Explicit attach: records the membership first (the stopping/deleting hooks rely on it), then waits for the sidecar. */
+  private async attachSidecar(sandboxId: string, record: ServiceRecord): Promise<ServiceConnection> {
+    const sandbox = this.sandboxes.record(sandboxId);
+    if (sandbox.network === 'none') throw new CocoonError('bad_request', t('error.serviceNoNetwork'));
+    this.requireWorkspace(record, sandbox);
+    // Attaching again = retry: recreate the sidecar (copies the files again), keep its data.
+    const again = Boolean(sandbox.serviceDbs?.[record.id]);
+    this.recordSidecar(sandboxId, record);
+    try {
+      await this.syncSidecar(record.id, sandboxId, again);
+    } finally {
+      await this.writeSandboxFiles(sandboxId).catch((err) => this.log(`services: writing env into ${sandboxId} failed`, err));
+    }
+    const current = this.sandboxes.record(sandboxId);
+    const db = current.serviceDbs?.[record.id];
+    // Detached, deleted or moved while the sidecar was starting.
+    if (!db) throw new CocoonError('conflict', t('error.serviceNotAttached', { service: this.label(record) }));
+    return this.connection(record, current, db);
+  }
+
+  /** `serviceDbs[id]` marks the membership (connections and env need it); name and password are unused for containers. */
+  private recordSidecar(sandboxId: string, record: ServiceRecord): void {
+    const sandbox = this.sandboxes.record(sandboxId);
+    const db: SandboxServiceDb = { ...(sandbox.serviceDbs?.[record.id] ?? { name: sandboxDbName(sandbox.id), password: randomBytes(16).toString('hex') }) };
+    delete db.error;
+    this.sandboxes.update(sandboxId, { services: [...new Set([...(sandbox.services ?? []), record.id])], serviceDbs: { ...sandbox.serviceDbs, [record.id]: db } });
+    this.publish(record);
+  }
+
+  /**
+   * Brings one sidecar to what is wanted: running while the service is on and the sandbox runs and has it, else stopped.
+   * Errors are stored per sandbox (shown as the connection's error) and thrown.
+   */
+  private async syncSidecar(serviceId: string, sandboxId: string, force = false): Promise<void> {
+    const record = this.store.service(serviceId);
+    if (!sandboxScoped(record) || !this.sidecars) return;
+    const wanted = () => {
+      const r = this.store.service(serviceId);
+      const s = this.store.sandboxes().find((x) => x.id === sandboxId);
+      return sandboxScoped(r) && r!.desired !== 'stopped' && s?.status === 'running' && !!s.handle && !!s.serviceDbs?.[serviceId] && !this.closing.has(sandboxId);
+    };
+    if (!wanted()) return this.sidecars.stop(serviceId, sandboxId);
+    try {
+      const blocked = this.sidecarBlocked(record!, this.sandboxes.record(sandboxId));
+      if (blocked) throw new Error(blocked);
+      await this.ensureRunning(serviceId); // the image
+      await this.sidecars.ensure(this.store.service(serviceId) ?? record!, sandboxId, wanted, { force });
+      this.setSidecarError(serviceId, sandboxId, undefined);
+    } catch (err) {
+      // An unreachable daemon is no failure of the sidecar: the pair stays healthy, so the tick retries it once Docker is back.
+      if (await this.docker!.check().then(() => true, () => false)) this.setSidecarError(serviceId, sandboxId, errorText(err));
+      throw new CocoonError('internal', t('error.serviceUnavailable', { service: this.label(record!), error: errorText(err) }));
+    }
+  }
+
+  /** Why a sandbox cannot have this sidecar (checked before every start, not only on attach). */
+  private sidecarBlocked(record: ServiceRecord, sandbox: SandboxRecord): string | undefined {
+    if (sandbox.network === 'none') return t('error.serviceNoNetwork');
+    // Only plain runc/crun: gVisor and Kata bring their own network stack, and the sidecar runs under the default runtime
+    // (another runtime's isolation, e.g. sysbox's user namespace, would not apply to it).
+    if (sandbox.runtime && !/^(runc|crun|io\.containerd\.runc\..+)$/.test(sandbox.runtime)) return t('error.serviceSandboxRuntime', { runtime: sandbox.runtime });
+    if (!this.servesSandbox(record, sandbox)) return t('error.serviceOtherWorkspace', { service: this.label(record) });
+    const ports = (r: ServiceRecord) => [r.container!.port, ...(r.container!.extraPorts ?? [])];
+    const ids = sandbox.services ?? [];
+    // Only the ones attached earlier: the first one keeps its ports.
+    for (const id of ids.includes(record.id) ? ids.slice(0, ids.indexOf(record.id)) : ids) {
+      const other = this.store.service(id);
+      if (!sandboxScoped(other) || other!.id === record.id) continue;
+      const port = ports(record).find((p) => ports(other!).includes(p));
+      if (port) return t('error.servicePortTaken', { port, service: this.label(other!) });
+    }
+    return undefined;
+  }
+
+  private setSidecarError(serviceId: string, sandboxId: string, error: string | undefined): void {
+    const sandbox = this.store.sandboxes().find((s) => s.id === sandboxId);
+    const db = sandbox?.serviceDbs?.[serviceId];
+    if (!db || db.error === error) return;
+    const next = { ...db, error };
+    if (!error) delete next.error;
+    this.sandboxes.update(sandboxId, { serviceDbs: { ...sandbox!.serviceDbs, [serviceId]: next } });
+    const record = this.store.service(serviceId);
+    if (record) this.publish(record);
+    // Failed services are left out of the env.
+    void this.writeSandboxFiles(sandboxId).catch(() => undefined);
+  }
+
+  /** Syncs every sidecar in the background; `includeFailed` also retries the ones that failed. */
+  private syncAllSidecars(includeFailed: boolean): void {
+    for (const record of this.store.services()) {
+      if (!sandboxScoped(record)) continue;
+      for (const sandbox of this.attachedSandboxes(record.id)) {
+        // The tick does not queue a pair again that is still syncing (rerun is for changes).
+        if (!includeFailed && (sandbox.serviceDbs?.[record.id]?.error || this.syncing.has(`${record.id}/${sandbox.id}`))) continue;
+        this.syncInBackground(record.id, sandbox.id);
+      }
+    }
+  }
+
+  /** At most SIDECAR_CONCURRENCY at a time, each pair queued once. */
+  private syncInBackground(serviceId: string, sandboxId: string): void {
+    const key = `${serviceId}/${sandboxId}`;
+    if (this.syncing.has(key)) return void this.rerun.add(key);
+    this.syncing.add(key);
+    void (async () => {
+      if (this.active < SIDECAR_CONCURRENCY) this.active++;
+      else await new Promise<void>((resolve) => this.waiting.push(resolve)); // the slot is handed over
+      try {
+        await this.syncSidecar(serviceId, sandboxId);
+      } catch {
+        // stored per sandbox
+      } finally {
+        this.syncing.delete(key);
+        const next = this.waiting.shift();
+        if (next) next();
+        else this.active--;
+        if (this.rerun.delete(key)) this.syncInBackground(serviceId, sandboxId);
+      }
+    })();
+  }
+
+  /** Removes sidecars left behind by a crash during delete or detach. */
+  private async sweepSidecars(): Promise<void> {
+    // Looked up live: a membership is recorded before its sidecar is created.
+    await this.sidecars
+      ?.sweep((serviceId, sandboxId) => !!this.store.sandboxes().find((s) => s.id === sandboxId)?.serviceDbs?.[serviceId] && sandboxScoped(this.store.service(serviceId)))
+      .catch((err) => this.log('services: removing orphaned containers failed', err));
+  }
+
   // ── internals ────────────────────────────────────────────────────────────────
 
   private async onSandboxCreated(record: SandboxRecord, requested: string[] | undefined): Promise<void> {
+    this.closing.delete(record.id);
     if (record.network === 'none') return;
     const ids = (requested ?? this.store.services().filter((s) => s.attach === 'all').map((s) => s.id)).filter((id) => {
       const service = this.store.service(id);
@@ -408,7 +689,12 @@ export class ServiceManager {
       this.log(`service ${id}: not attached to ${record.id}, it belongs to another workspace`);
       return false;
     });
-    for (const serviceId of ids) {
+    // Sidecars start in the background: sandbox.create must not wait for pulls and readiness checks.
+    const sidecars = ids.filter((id) => sandboxScoped(this.store.service(id)));
+    for (const serviceId of sidecars) this.recordSidecar(record.id, this.store.service(serviceId)!);
+    if (sidecars.length) await this.writeSandboxFiles(record.id).catch((err) => this.log(`services: writing env into ${record.id} failed`, err));
+    for (const serviceId of sidecars) this.syncInBackground(serviceId, record.id);
+    for (const serviceId of ids.filter((id) => !sidecars.includes(id))) {
       await this.attach(record.id, serviceId).catch((err) => {
         // Remember the selection; agentEnv() retries. Not for a service that does not serve the sandbox's workspace
         // (it may have moved while attaching): it would be connected to the service's network later.
@@ -425,11 +711,36 @@ export class ServiceManager {
     }
   }
 
+  /** Stops the sidecars before the sandbox, so none is left in a dead network namespace. */
+  private async onSandboxStopping(sandbox: SandboxRecord): Promise<void> {
+    this.closing.add(sandbox.id);
+    for (const serviceId of sandbox.services ?? []) {
+      if (sandboxScoped(this.store.service(serviceId))) await this.sidecars?.stop(serviceId, sandbox.id).catch((err) => this.log(`service ${serviceId}: stopping the container of ${sandbox.id} failed`, err));
+    }
+  }
+
   private async onSandboxDeleting(record: SandboxRecord): Promise<void> {
+    this.closing.add(record.id);
+    const sidecars = (record.services ?? []).filter((id) => sandboxScoped(this.store.service(id)));
+    if (sidecars.length) {
+      const current = this.sandboxes.record(record.id);
+      const serviceDbs = Object.fromEntries(Object.entries(current.serviceDbs ?? {}).filter(([id]) => !sidecars.includes(id)));
+      this.sandboxes.update(record.id, { services: (current.services ?? []).filter((id) => !sidecars.includes(id)), serviceDbs });
+    }
+    await this.sidecars?.removeAll(record.id, sidecars).catch((err) => this.log(`services: removing the containers of ${record.id} failed`, err));
+    for (const serviceId of sidecars) {
+      const service = this.store.service(serviceId);
+      if (service) this.publish(service);
+    }
+    this.closing.delete(record.id);
     for (const serviceId of record.services ?? []) {
       const service = this.store.service(serviceId);
       const db = record.serviceDbs?.[serviceId];
-      if (!service || !db) continue;
+      if (!service || !db || sidecars.includes(serviceId)) continue;
+      if (service.kind === 'container') {
+        this.publish(service, record.id);
+        continue;
+      }
       if (service.desired !== 'stopped') await this.ensureRunning(serviceId).catch(() => undefined); // a paused service is woken for the cleanup
       await Promise.resolve().then(() => ENGINES[service.kind].deprovision(this.adminConn(service), db.name)).catch((err) => this.log(`service ${serviceId}: cleanup for ${record.id} failed`, err));
       this.publish(service, record.id);
@@ -441,6 +752,12 @@ export class ServiceManager {
       if (sandbox.network === 'none' || sandbox.status === 'error' || sandbox.services?.includes(serviceId)) continue;
       const service = this.store.service(serviceId);
       if (service && !this.servesSandbox(service, sandbox)) continue; // bound to another workspace (see servesSandbox())
+      if (sandboxScoped(service)) {
+        this.recordSidecar(sandbox.id, service!);
+        await this.writeSandboxFiles(sandbox.id).catch((err) => this.log(`services: writing env into ${sandbox.id} failed`, err));
+        this.syncInBackground(serviceId, sandbox.id);
+        continue;
+      }
       await this.attach(sandbox.id, serviceId).catch((err) => this.log(`service ${serviceId}: attach to ${sandbox.id} failed`, err));
     }
   }
@@ -453,7 +770,8 @@ export class ServiceManager {
         if (!r.ok) throw new CocoonError('internal', t('error.serviceUnavailable', { service: this.label(record), error: r.error ?? '' }));
       });
     }
-    if (this.runtime.get(serviceId)?.status === 'running') return Promise.resolve();
+    // Per-sandbox containers: "running" only means the image was there; it may have been pruned since (cheap to check).
+    if (this.runtime.get(serviceId)?.status === 'running' && !sandboxScoped(record)) return Promise.resolve();
     let pending = this.starting.get(serviceId);
     if (!pending) {
       pending = this.startContainer(record).finally(() => this.starting.delete(serviceId));
@@ -469,9 +787,10 @@ export class ServiceManager {
     }
     const docker = this.docker.docker;
     const engine = ENGINES[record.kind];
-    const spec = engine.container(record.adminPassword ?? '');
     const name = this.containerName(record.id);
     try {
+      if (sandboxScoped(record)) return await this.pullImage(record);
+      const spec = engine.container(record.adminPassword ?? '', record.container);
       let container = docker.getContainer(name);
       let exists = true;
       try {
@@ -492,6 +811,7 @@ export class ServiceManager {
           name,
           Image: image,
           Env: Object.entries(spec.env).map(([k, v]) => `${k}=${v}`),
+          Entrypoint: spec.entrypoint,
           Cmd: spec.cmd,
           Labels: { 'cocoon.managed': 'true', 'cocoon.service': record.id },
           ExposedPorts: Object.fromEntries(spec.ports.map((p) => [portKey(p), {}])),
@@ -499,10 +819,12 @@ export class ServiceManager {
             NetworkMode: 'bridge',
             // Only the CoCoon server (and database tools on it) reach the service from outside its networks.
             PortBindings: Object.fromEntries(spec.ports.map((p) => [portKey(p), [{ HostIp: '127.0.0.1', HostPort: '' }]])),
-            Mounts: [{ Type: 'volume', Source: this.volumeName(record.id), Target: spec.dataPath }],
+            Mounts: spec.dataPath ? [{ Type: 'volume', Source: this.volumeName(record.id), Target: spec.dataPath }] : [],
             Memory: (record.memoryMb ?? 1024) * 1024 * 1024,
             RestartPolicy: { Name: 'unless-stopped' },
             SecurityOpt: ['no-new-privileges'],
+            // Any image: fewer capabilities than the catalog images get.
+            ...(record.kind === 'container' && CONTAINER_HARDENING),
           },
         });
         // Sandboxes reach the service by its id on its own internal network, which only the sandboxes that have it join
@@ -522,8 +844,8 @@ export class ServiceManager {
       while (Date.now() < deadline) {
         try {
           // Docker may report the published ports only a moment after the start.
-          if (!this.runtime.get(record.id)?.hostPorts[SERVICE_KINDS[record.kind].port]) await this.refreshContainerState(record);
-          const version = await engine.test(this.adminConn(record));
+          if (!this.runtime.get(record.id)?.hostPorts[this.mainPort(record)]) await this.refreshContainerState(record);
+          const version = record.kind === 'container' ? await this.containerReady(record) : await engine.test(this.adminConn(record));
           await this.restoreUsers(record);
           this.setRuntime(record, { status: 'running', version, error: undefined });
           return;
@@ -537,6 +859,31 @@ export class ServiceManager {
       this.setRuntime(record, { status: 'error', error: (err as Error).message });
       throw err;
     }
+  }
+
+  /** Per-sandbox containers: the service itself only makes sure the image is there. */
+  private async pullImage(record: ServiceRecord): Promise<void> {
+    if (!(await this.docker!.imageDetails(record.image!))) {
+      this.setRuntime(record, { status: 'pulling', error: undefined });
+      await this.docker!.pullImage(record.image!);
+    }
+    const status = record.desired === 'stopped' ? 'stopped' : 'running';
+    const current = this.runtime.get(record.id);
+    if (current?.status !== status || current.error) this.setRuntime(record, { status, error: undefined });
+  }
+
+  /** Readiness of a shared custom container: its ready command, else something holds connections on its published main port. */
+  private async containerReady(record: ServiceRecord): Promise<string> {
+    const name = this.containerName(record.id);
+    const c = record.container!;
+    const state = (await this.docker!.docker.getContainer(name).inspect()).State;
+    if (!state.Running) throw new Error(t('error.serviceContainerExited', { name, code: state.ExitCode, logs: await containerLogs(this.docker!, name, c.env) }));
+    // Throws until Docker reports the published port (credentials and attach need it).
+    const { port } = this.adminConn(record);
+    if (c.readyCommand) {
+      if (!(await commandReady(this.docker!, name, c.readyCommand))) throw new Error(t('error.serviceReadyCommandFailed'));
+    } else if (!(await holdsConnection(port))) throw new Error(t('error.serviceNotListening', { port: c.port }));
+    return record.image ?? '';
   }
 
   /** Internal network of one managed service: the service and the sandboxes that have it. */
@@ -562,14 +909,14 @@ export class ServiceManager {
 
   /** Puts one sandbox on the network of a managed service, unless the service is bound to another workspace. */
   private async link(record: ServiceRecord, sandbox: SandboxRecord): Promise<void> {
-    if (!this.docker || record.mode !== 'managed' || !sandbox.handle || sandbox.network === 'none') return;
+    if (!this.docker || record.mode !== 'managed' || !sandbox.handle || sandbox.network === 'none' || sandboxScoped(record)) return;
     if (!this.servesSandbox(record, sandbox)) return;
     await this.docker.ensureInternalNetwork(this.networkName(record.id));
     await this.docker.connectNetwork(sandbox.handle, this.networkName(record.id));
   }
 
   private async unlink(record: ServiceRecord, sandbox: SandboxRecord): Promise<void> {
-    if (!this.docker || record.mode !== 'managed' || !sandbox.handle) return;
+    if (!this.docker || record.mode !== 'managed' || !sandbox.handle || sandboxScoped(record)) return;
     await this.docker.disconnectNetwork(sandbox.handle, this.networkName(record.id)).catch((err) => this.log(`service ${record.id}: disconnecting ${sandbox.id} failed`, err));
   }
 
@@ -580,12 +927,12 @@ export class ServiceManager {
   }
 
   /**
-   * The workspace a mock service (WireMock, Mailpit) is bound to. Those have no per-sandbox isolation (whoever reaches
-   * them sees everything), so `services.add` can bind them to one workspace; without one they serve every sandbox.
-   * A binding to a workspace that no longer exists counts as none.
+   * The workspace a mock service (WireMock, Mailpit) or custom container is bound to. Those have no per-sandbox isolation
+   * (whoever reaches them sees everything), so `services.add` can bind them to one workspace; without one they serve every
+   * sandbox. A binding to a workspace that no longer exists counts as none.
    */
   private boundWorkspace(record: ServiceRecord): string | undefined {
-    if (SERVICE_KINDS[record.kind].category !== 'mock' || !record.workspaceId) return undefined;
+    if (SERVICE_KINDS[record.kind].category === 'database' || !record.workspaceId) return undefined;
     return this.store.workspace(record.workspaceId) ? record.workspaceId : undefined;
   }
 
@@ -641,12 +988,13 @@ export class ServiceManager {
   }
 
   private adminConn(record: ServiceRecord): AdminConn {
+    if (sandboxScoped(record)) throw new CocoonError('bad_request', t('error.serviceSandboxScoped', { service: this.label(record) }));
     const kind = SERVICE_KINDS[record.kind];
     if (record.mode === 'external') {
       return { host: record.host ?? 'localhost', port: record.port ?? kind.port, user: record.adminUser, password: record.adminPassword, tls: record.tls };
     }
     const hostPorts = this.runtime.get(record.id)?.hostPorts ?? {};
-    const port = hostPorts[kind.port];
+    const port = hostPorts[this.mainPort(record)];
     // Never fall back to the default port: that could hit an unrelated server on the host.
     if (!port) throw new CocoonError('conflict', t('error.serviceUnavailable', { service: this.label(record), error: 'no published port' }));
     const ports = Object.fromEntries(Object.entries(hostPorts).map(([k, v]) => [Number(k), v]));
@@ -655,6 +1003,7 @@ export class ServiceManager {
 
   /** Address of a service as seen from inside a sandbox. */
   private sandboxAddress(record: ServiceRecord): { host: string; port: number; ports?: Record<number, number> } {
+    if (record.kind === 'container' && record.container) return { host: sandboxScoped(record) ? 'localhost' : record.id, port: record.container.port };
     const kind = SERVICE_KINDS[record.kind];
     if (record.mode === 'managed') return { host: record.id, port: kind.port };
     // bubblewrap shares the host network; container sandboxes go through the proxy relay.
@@ -682,12 +1031,14 @@ export class ServiceManager {
 
   private sandboxConn(record: ServiceRecord, db: SandboxServiceDb): SandboxConn {
     const address = this.sandboxAddress(record);
-    return { ...address, name: db.name, password: db.password, tls: record.tls };
+    const container = record.kind === 'container' && record.container ? { label: this.label(record), image: record.image ?? '', config: record.container } : undefined;
+    return { ...address, name: db.name, password: db.password, tls: record.tls, container };
   }
 
   /**
    * Env vars of all (or one) attached services. The first service of each kind gets the standard names
-   * (DATABASE_URL, MONGODB_URI, …); every service also gets COCOON_<ID>_URL.
+   * (DATABASE_URL, MONGODB_URI, …); every service also gets COCOON_<ID>_URL. The sandbox env of every custom container
+   * applies (on a clash the later one wins).
    */
   private envFor(sandbox: SandboxRecord, only?: string): Record<string, string> {
     const env: Record<string, string> = {};
@@ -706,10 +1057,12 @@ export class ServiceManager {
       const claimsDatabaseUrl = !databaseUrlTaken && (record.kind === 'postgres' || record.kind === 'mysql');
       if (claimsDatabaseUrl) databaseUrlTaken = true;
       if (only && only !== serviceId) continue;
-      if (first) Object.assign(env, built.env);
+      if (first || record.kind === 'container') Object.assign(env, built.env);
       env[`COCOON_${envKey(serviceId)}_URL`] = built.url;
       if (claimsDatabaseUrl) env.DATABASE_URL = built.url;
-      hosts.add(this.sandboxAddress(record).host);
+      // localhost is in NO_PROXY anyway.
+      const host = this.sandboxAddress(record).host;
+      if (host !== 'localhost') hosts.add(host);
     }
     // "Restricted" sandboxes send HTTP through the egress proxy, which would block the service hosts.
     if (!only && hosts.size && sandbox.network === 'egress') env.NO_PROXY = env.no_proxy = this.egress.noProxy(sandbox, [...hosts]);
@@ -746,14 +1099,14 @@ export class ServiceManager {
       if (!record || !db || db.error) continue;
       const first = !seenKinds.has(record.kind);
       seenKinds.add(record.kind);
-      const mainEnv = first ? SERVICE_KINDS[record.kind].env[0]! : `COCOON_${envKey(serviceId)}_URL`;
+      const mainEnv = (first && SERVICE_KINDS[record.kind].env[0]) || `COCOON_${envKey(serviceId)}_URL`;
       lines.push(ENGINES[record.kind].instructions(this.sandboxConn(record, db), mainEnv));
     }
     if (!lines.length) return '';
     return [
       '## Shared test services (provided by CoCoon)',
       '',
-      `These services run outside this sandbox and are meant for development and tests. Credentials are in the environment (also in \`${SERVICES_ENV_FILE}\`).`,
+      `These services run in their own containers, not in this sandbox, and are meant for development and tests. Credentials and addresses are in the environment (also in \`${SERVICES_ENV_FILE}\`).`,
       '',
       ...lines,
       ...(['postgres', 'mysql', 'redis'] as const).some((kind) => seenKinds.has(kind))
@@ -776,16 +1129,20 @@ export class ServiceManager {
     const rt = this.runtime.get(record.id);
     const { adminPassword, desired: _d, relayPort: _r, ...service } = record;
     const webPort = record.kind === 'mailpit' ? rt?.hostPorts['8025'] : undefined;
+    const attached = this.attachedSandboxes(record.id);
+    // Per-sandbox containers run while a sandbox uses them, like a paused service that starts again on demand.
+    const status = sandboxScoped(record) && rt?.status === 'running' && !this.inUse(record.id) ? 'idle' : rt?.status;
     return {
       ...service,
-      status: rt?.status ?? (record.mode === 'managed' && !this.docker ? 'unsupported' : 'starting'),
+      status: status ?? (record.mode === 'managed' && !this.docker ? 'unsupported' : 'starting'),
       error: rt?.error,
       version: rt?.version,
       hasAdminPassword: Boolean(adminPassword),
       workspaceId: this.boundWorkspace(record),
       hostPorts: rt?.hostPorts ?? {},
       webUrl: webPort ? `http://127.0.0.1:${webPort}` : undefined,
-      sandboxes: this.attachedSandboxes(record.id).map((s) => s.id),
+      sandboxes: attached.map((s) => s.id),
+      failing: attached.filter((s) => s.serviceDbs?.[record.id]?.error).map((s) => s.id),
     };
   }
 
@@ -815,7 +1172,11 @@ export class ServiceManager {
   }
 
   private label(record: ServiceRecord): string {
-    return record.label || SERVICE_KINDS[record.kind].label;
+    return record.label || (record.kind === 'container' ? record.id : SERVICE_KINDS[record.kind].label);
+  }
+
+  private mainPort(record: ServiceRecord): number {
+    return record.container?.port ?? SERVICE_KINDS[record.kind].port;
   }
 
   private freeId(kind: ServiceKind): string {

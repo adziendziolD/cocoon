@@ -40,6 +40,14 @@ export function baseImage(dockerfile: string): string | undefined {
   const froms = [...dockerfile.matchAll(/^\s*FROM\s+(?:--\S+\s+)*(\S+)/gim)].map((m) => m[1]!);
   const ref = froms.at(-1);
   if (!ref || ref.includes('$') || ref === 'scratch') return undefined;
+  return qualifyImage(ref);
+}
+
+/**
+ * "postgres:12" → "docker.io/library/postgres:12"; refs with a registry stay as they are (Podman refuses ambiguous short
+ * names). Local Podman builds therefore have to be given as "localhost/<name>".
+ */
+export function qualifyImage(ref: string): string {
   const first = ref.split('/')[0]!;
   if (ref.includes('/') && (first.includes('.') || first.includes(':') || first === 'localhost')) return ref;
   return `docker.io/${ref.includes('/') ? ref : `library/${ref}`}`;

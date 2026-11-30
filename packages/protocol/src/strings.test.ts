@@ -3,7 +3,7 @@ import { normalizeProxyHost, normalizeRepoUrl, parseDotenv } from './env.ts';
 import { repoFolderName } from './models.ts';
 import { parseReport } from './schedules.ts';
 import { parseSkillSource } from './skills.ts';
-import { cutAtAny, stripCodeFence, stripInlineComment, trimTrailing } from './strings.ts';
+import { cutAtAny, joinCommand, splitCommand, stripCodeFence, stripInlineComment, trimTrailing } from './strings.ts';
 
 describe('string helpers', () => {
   it('trimTrailing removes only the given character at the end', () => {
@@ -33,6 +33,34 @@ describe('string helpers', () => {
     expect(stripCodeFence('  ```\n{"a":1}\n```  ')).toBe('{"a":1}');
     expect(stripCodeFence('{"a":1}')).toBe('{"a":1}');
     expect(stripCodeFence('```json{"a":1}')).toBe('{"a":1}');
+  });
+});
+
+describe('splitCommand / joinCommand', () => {
+  it('splits on whitespace and keeps quoted parts together', () => {
+    expect(splitCommand('  a  b\tc\n')).toEqual(['a', 'b', 'c']);
+    expect(splitCommand(`sh -c 'echo "hi there"'`)).toEqual(['sh', '-c', 'echo "hi there"']);
+    expect(splitCommand('a "b c" d')).toEqual(['a', 'b c', 'd']);
+    expect(splitCommand(`x'y'"z"`)).toEqual(['xyz']);
+    expect(splitCommand(`'' ""`)).toEqual(['', '']);
+    expect(splitCommand('')).toEqual([]);
+  });
+
+  it('handles escapes like a POSIX shell', () => {
+    expect(splitCommand('a\\ b c')).toEqual(['a b', 'c']);
+    expect(splitCommand(`'a\\b'`)).toEqual(['a\\b']);
+    expect(splitCommand('"a\\"b\\$c\\d"')).toEqual(['a"b$c\\d']);
+  });
+
+  it('quotes only when needed', () => {
+    expect(joinCommand(['echo', 'plain'])).toBe('echo plain');
+    expect(joinCommand(['a b', '', `it's`])).toBe(`'a b' '' 'it'\\''s'`);
+  });
+
+  it('round-trips', () => {
+    for (const args of [['sh', '-c', `echo "$HOME" 'x' \\ \`y\``], ['', ' ', 'a\tb'], ['bin/gremlin-server.sh', 'conf/gremlin-server.yaml']]) {
+      expect(splitCommand(joinCommand(args))).toEqual(args);
+    }
   });
 });
 

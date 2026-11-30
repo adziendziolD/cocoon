@@ -1,4 +1,4 @@
-import type { CocoonEvent, MethodName, SecretInfo, Settings, UserRole } from '@cocoon/protocol';
+import type { CocoonEvent, MethodName, SecretInfo, ServiceInfo, Settings, UserRole } from '@cocoon/protocol';
 import type { Principal } from './principal.ts';
 
 /**
@@ -197,6 +197,10 @@ export const redactSettings = (settings: Settings): Settings => ({
 /** Members get the names of the stored credentials (to pick one in a form), not their masked values. */
 const redactSecrets = (secrets: SecretInfo[]): SecretInfo[] => secrets.map(({ name, set, source }) => ({ name, set, source }));
 
+/** Values of a custom container's env can be secrets (only admins add services): members get the names. */
+const redactService = (s: ServiceInfo): ServiceInfo =>
+  s.container?.env ? { ...s, container: { ...s.container, env: Object.fromEntries(Object.keys(s.container.env).map((k) => [k, ''])) } } : s;
+
 /** The result of a method as the caller may see it. */
 export function redactResult(method: MethodName, result: unknown, caller: Principal): unknown {
   if (caller.role === 'admin') return result;
@@ -205,6 +209,8 @@ export function redactResult(method: MethodName, result: unknown, caller: Princi
       return redactSecrets(result as SecretInfo[]);
     case 'settings.get':
       return redactSettings(result as Settings);
+    case 'services.list':
+      return (result as ServiceInfo[]).map(redactService);
     default:
       return result;
   }
@@ -220,6 +226,8 @@ export function eventFor(event: CocoonEvent, caller: Principal): CocoonEvent | u
       return undefined;
     case 'settings.updated':
       return { ...event, settings: redactSettings(event.settings) };
+    case 'service.updated':
+      return { ...event, service: redactService(event.service) };
     default:
       return event;
   }

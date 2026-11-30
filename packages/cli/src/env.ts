@@ -15,10 +15,10 @@ export function scopeFrom(o: ScopeOptions): EnvScopeRef {
 }
 
 /** "NAME=value" arguments; the value may be empty or contain "=". */
-export function parseAssignments(args: string[]): { name: string; value: string }[] {
+export function parseAssignments(args: string[], hint = ' (use --stdin for a single value from standard input)'): { name: string; value: string }[] {
   return args.map((arg) => {
     const eq = arg.indexOf('=');
-    if (eq < 1) throw new Error(`expected NAME=value, got "${arg.slice(0, eq < 0 ? 20 : eq)}" (use --stdin for a single value from standard input)`);
+    if (eq < 1) throw new Error(`expected NAME=value, got "${arg.slice(0, eq < 0 ? 20 : eq)}"${hint}`);
     return { name: arg.slice(0, eq), value: arg.slice(eq + 1) };
   });
 }

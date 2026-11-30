@@ -151,6 +151,46 @@ export class DockerDriver implements SandboxDriver {
     return { exitCode: info.ExitCode ?? -1, stdout: stdout.text(), stderr: stderr.text() };
   }
 
+  /**
+   * Like exec, but stdout is handed over as a stream with backpressure (for output too large to buffer); `done` settles
+   * once the command has ended, `close` cuts it off.
+   */
+  async execStream(handle: string, command: string[], opts: Omit<ExecOptions, 'timeoutMs'> = {}): Promise<{ stdout: Readable; done: Promise<ExecResult>; close: () => void }> {
+    const exec = await this.docker.getContainer(handle).exec({
+      Cmd: command,
+      AttachStdout: true,
+      AttachStderr: true,
+      Env: opts.env ? Object.entries(opts.env).map(([k, v]) => `${k}=${v}`) : undefined,
+      WorkingDir: opts.workdir,
+      User: opts.user,
+    });
+    const stream = await exec.start({ hijack: true, stdin: false });
+    const stdout = new PassThrough();
+    const stderr = collect();
+    this.docker.modem.demuxStream(stream, stdout, stderr.sink);
+    // demuxStream ignores backpressure: hold the socket while the consumer lags behind.
+    stream.on('data', () => {
+      if (stdout.writableNeedDrain && !stream.isPaused()) {
+        stream.pause();
+        stdout.once('drain', () => stream.resume());
+      }
+    });
+    const done = new Promise<ExecResult>((resolve, reject) => {
+      let ended = false;
+      const end = () => {
+        if (ended) return;
+        ended = true;
+        stdout.end();
+        exec.inspect().then((info) => resolve({ exitCode: info.ExitCode ?? -1, stdout: '', stderr: stderr.text() }), reject);
+      };
+      stream.on('end', end);
+      stream.on('close', end);
+      stream.on('error', (err) => (stdout.destroy(err), reject(err)));
+    });
+    done.catch(() => undefined); // callers that give up early do not wait for it
+    return { stdout, done, close: () => stream.destroy() };
+  }
+
   async attachTty(handle: string, command: string[], size: { cols: number; rows: number }): Promise<TtySession> {
     const exec = await this.docker.getContainer(handle).exec({
       Cmd: command,
