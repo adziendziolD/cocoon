@@ -246,7 +246,7 @@ Agent-Typen (`providers`, `model`) oder einzelne Starts (`agent.spawn { provider
 | Typ | Der Agent bekommt | Typische Ziele |
 |---|---|---|
 | `anthropic` | `ANTHROPIC_BASE_URL`, `ANTHROPIC_API_KEY` bzw. `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_MODEL` | Firmen-Gateway, LiteLLM, DeepSeek, Bedrock-Proxy – für Claude Code |
-| `openai` | `OPENAI_BASE_URL`, `OPENAI_API_KEY`, `OPENAI_MODEL` (+ `--model` für Codex) | OpenRouter, Groq, Mistral, Ollama, vLLM |
+| `openai` | Codex: `-c model_providers.cocoon` (Key in `COCOON_LLM_API_KEY`) + `-m`; andere Agenten je nach Typ, z. B. `OPENAI_BASE_URL`, `OPENAI_API_KEY`, `OPENAI_MODEL` | OpenRouter, Groq, Mistral, Ollama, vLLM |
 | `http` | `<PREFIX>_BASE_URL`, `<PREFIX>_API_KEY` | beliebige (interne) REST-APIs |
 
 Im egress-Modus zeigt die Base-URL auf den Credential-Proxy (`http://cocoon-proxy:8080/p-<id>`); der Proxy **setzt den Auth-Header

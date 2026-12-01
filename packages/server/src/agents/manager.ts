@@ -15,7 +15,7 @@ import type { SecretsService } from '../secrets.ts';
 import type { SettingsService } from '../settings.ts';
 import { publicAgent, type AgentRecord, type SandboxRecord, type Store } from '../store.ts';
 import { singleFileTar } from '../sandbox/tar.ts';
-import { CODEX_TRUST_SCRIPT, MERGE_CONFIG_SCRIPT, wireEndpoint, type ConfigFile } from './adapters.ts';
+import { CODEX_TRUST_SCRIPT, MERGE_CONFIG_SCRIPT, codexOpenAiKeyArgs, wireEndpoint, type ConfigFile } from './adapters.ts';
 import { approveClaudeKeyScript } from './hooks.ts';
 import { INSTALL_SKILL_SCRIPT, skillsDirFor } from './skills.ts';
 import { githubAuthEnv } from '../sandbox/git-auth.ts';
@@ -97,7 +97,6 @@ export class AgentManager {
       maxOutputTokens: params.maxOutputTokens ?? profile.maxOutputTokens,
     });
     const promptArgs = params.prompt && profile.promptMode === 'arg' ? [...(profile.promptFlag ? [profile.promptFlag] : []), params.prompt] : [];
-    const command = [...profile.command, ...wiring.args, ...(params.args ?? []), ...promptArgs];
     if (wiring.files.length) {
       await this.driver.exec(handle, ['sh', '-c', MERGE_CONFIG_SCRIPT], { env: { COCOON_CONFIG_FILES: JSON.stringify(wiring.files) } });
     }
@@ -118,6 +117,7 @@ export class AgentManager {
       ids: { COCOON_AGENT_ID: id, COCOON_SANDBOX_ID: sandbox.id },
       explicit: params.env,
     });
+    const command = [...profile.command, ...wiring.args, ...codexOpenAiKeyArgs(wiring.adapter, wiring.kinds.size > 0, profile.command, env), ...(params.args ?? []), ...promptArgs];
     if (wiring.grants.size) {
       const grants = [...new Set([...(sandbox.grants ?? []), ...wiring.grants])];
       if (grants.length !== (sandbox.grants ?? []).length) {

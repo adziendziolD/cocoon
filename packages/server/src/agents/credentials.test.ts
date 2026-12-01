@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_PROFILES, type AgentProfile } from '@cocoon/protocol';
 import type { SandboxRecord } from '../store.ts';
+import { codexOpenAiKeyArgs } from './adapters.ts';
 import { AgentManager } from './manager.ts';
 
 /** What reaches an agent's environment: who can open a shell in the sandbox (sandbox.exec) can read all of it. */
@@ -14,6 +15,7 @@ const REAL: Record<string, string> = {
   CLAUDE_CODE_OAUTH_TOKEN: 'oauth-REAL-subscription-token',
   GITHUB_TOKEN: 'ghp_REAL_github_token',
   MOCK_API_KEY: 'REAL-provider-key',
+  OPENAI_API_KEY: 'sk-REAL-openai-key',
 };
 
 function manager(credentialProxy = true): Internals {
@@ -38,6 +40,16 @@ describe('credentials in the environment of an agent', () => {
     expect(everything(env)).not.toContain('sk-ant-REAL');
     // Documented limit: the GitHub token cannot be proxied and is in the environment.
     expect(env.GITHUB_TOKEN).toBe(REAL.GITHUB_TOKEN);
+  });
+
+  it('points Codex at the proxy for the OpenAI key, with the real key in neither its arguments nor its environment', () => {
+    const grants = new Set<string>();
+    const env = manager().secretEnv(DEFAULT_PROFILES.codex!, sandbox('egress'), new Set(), grants);
+    const args = codexOpenAiKeyArgs('codex', false, DEFAULT_PROFILES.codex!.command, env);
+    expect(env.OPENAI_API_KEY).toBe('cocoon_tok123_OPENAI_API_KEY');
+    expect(args[3]).toContain('base_url = "http://cocoon-proxy:8080/openai/v1"');
+    expect(grants.has('openai')).toBe(true);
+    expect(JSON.stringify([args, env])).not.toContain('sk-REAL');
   });
 
   it('puts no credential at all into a sandbox without a network: it would be of no use and readable by anyone with a shell there', () => {

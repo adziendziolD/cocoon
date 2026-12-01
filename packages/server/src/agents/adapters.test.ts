@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { AgentAdapter } from '@cocoon/protocol';
-import { CODEX_TRUST_SCRIPT, LLM_KEY_ENV, MERGE_CONFIG_SCRIPT, wireEndpoint, type ModelEndpoint } from './adapters.ts';
+import { CODEX_TRUST_SCRIPT, LLM_KEY_ENV, MERGE_CONFIG_SCRIPT, codexOpenAiKeyArgs, wireEndpoint, type ModelEndpoint } from './adapters.ts';
 
 const endpoint = (overrides: Partial<ModelEndpoint> = {}): ModelEndpoint => ({
   label: 'Local llama',
@@ -195,6 +195,42 @@ describe('wireEndpoint', () => {
         COCOON_MODEL: 'qwen3-coder-30b',
       });
     });
+  });
+});
+
+describe('codexOpenAiKeyArgs', () => {
+  const provider = (baseUrl: string) =>
+    `model_providers.openai-api-key={ name = "OpenAI", base_url = "${baseUrl}", env_key = "OPENAI_API_KEY", wire_api = "responses" }`;
+
+  it('points Codex at the key in OPENAI_API_KEY via its own provider, never the key itself', () => {
+    const args = codexOpenAiKeyArgs('codex', false, ['codex'], { OPENAI_API_KEY: 'sk-secret-value' });
+    expect(args).toEqual(['-c', 'model_provider="openai-api-key"', '-c', provider('https://api.openai.com/v1')]);
+    expect(args.join(' ')).not.toContain('sk-secret-value');
+  });
+
+  it('follows OPENAI_BASE_URL to the credential proxy', () => {
+    const args = codexOpenAiKeyArgs('codex', false, ['codex'], { OPENAI_API_KEY: 'cocoon_tok_OPENAI_API_KEY', OPENAI_BASE_URL: 'http://cocoon-proxy:8080/openai/v1' });
+    expect(args[3]).toBe(provider('http://cocoon-proxy:8080/openai/v1'));
+  });
+
+  it('adds nothing when a custom provider is wired', () => {
+    expect(codexOpenAiKeyArgs('codex', true, ['codex'], { OPENAI_API_KEY: 'sk-x' })).toEqual([]);
+  });
+
+  it('falls back to OpenAI when OPENAI_BASE_URL is empty', () => {
+    expect(codexOpenAiKeyArgs('codex', false, ['codex'], { OPENAI_API_KEY: 'sk-x', OPENAI_BASE_URL: '' })[3]).toBe(provider('https://api.openai.com/v1'));
+  });
+
+  it("keeps a model_provider the agent type's command picks (the last -c wins)", () => {
+    expect(codexOpenAiKeyArgs('codex', false, ['codex', '-c', 'model_provider="azure"'], { OPENAI_API_KEY: 'sk-x' })).toEqual([]);
+  });
+
+  it('adds nothing without OPENAI_API_KEY, so Codex keeps its own sign-in', () => {
+    expect(codexOpenAiKeyArgs('codex', false, ['codex'], { OPENAI_BASE_URL: 'http://cocoon-proxy:8080/openai/v1' })).toEqual([]);
+  });
+
+  it.each(ADAPTERS.filter((a) => a !== 'codex'))('adds nothing for %s', (adapter) => {
+    expect(codexOpenAiKeyArgs(adapter, false, ['codex'], { OPENAI_API_KEY: 'sk-x' })).toEqual([]);
   });
 });
 

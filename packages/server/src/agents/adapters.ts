@@ -139,6 +139,25 @@ export function wireEndpoint(adapter: AgentAdapter, endpoint: ModelEndpoint): Ad
 }
 
 /**
+ * Codex' built-in OpenAI provider reads neither OPENAI_API_KEY nor OPENAI_BASE_URL (only ~/.codex/auth.json; CODEX_API_KEY
+ * only in `codex exec`), so its TUI stops at the sign-in screen. A provider reading the key from the env follows the
+ * credential proxy and wins over a `codex login` made in the sandbox; without a key Codex keeps its own sign-in. Named "OpenAI" to keep OpenAI-only tools.
+ * Skipped when a custom provider is wired or the agent type's command picks its own `model_provider` (Codex applies `-c`
+ * in order, the last one wins).
+ */
+export function codexOpenAiKeyArgs(adapter: AgentAdapter, customProvider: boolean, command: string[], env: Record<string, string>): string[] {
+  if (adapter !== 'codex' || customProvider || !env.OPENAI_API_KEY) return [];
+  if (command.some((arg) => /^model_provider\s*=/.test(arg))) return [];
+  const baseUrl = env.OPENAI_BASE_URL || 'https://api.openai.com/v1';
+  return [
+    '-c',
+    'model_provider="openai-api-key"',
+    '-c',
+    `model_providers.openai-api-key={ name = "OpenAI", base_url = ${tomlString(baseUrl)}, env_key = "OPENAI_API_KEY", wire_api = "responses" }`,
+  ];
+}
+
+/**
  * Node one-liner (run in the sandbox as the agent user) that deep-merges JSON objects into config files under $HOME.
  * Input: env COCOON_CONFIG_FILES = JSON [{ path, json }].
  */

@@ -321,6 +321,11 @@ it as a dedicated user on a dedicated host, or prefer rootless Podman / bubblewr
 | `OPENAI_API_KEY` | Codex (via credential proxy in egress mode) |
 | `GITHUB_TOKEN` | Private repositories, push, pull requests (fine-grained token: *Contents* + *Pull requests* read/write) |
 
+Codex reads neither `OPENAI_API_KEY` nor `OPENAI_BASE_URL` itself; CoCoon hands it the key through a model-provider override
+(`-c model_provider=…`) with `env_key = "OPENAI_API_KEY"` and `OPENAI_BASE_URL` (the credential proxy, or your variable) as `base_url`.
+A configured key wins over a `codex login` made inside the sandbox and over a `model_provider` in `~/.codex/config.toml`;
+an agent type whose command sets `-c model_provider=…` itself keeps its own provider.
+
 Any other secret name can be added and referenced by agent types or providers.
 
 ### Custom API providers (*Settings → API providers*)
@@ -330,7 +335,7 @@ Use your own model endpoint instead of (or in addition to) the default access, o
 | Kind | The agent receives | Typical targets |
 |---|---|---|
 | `anthropic` | `ANTHROPIC_BASE_URL`, `ANTHROPIC_API_KEY` (or `ANTHROPIC_AUTH_TOKEN` for bearer auth), `ANTHROPIC_MODEL` | Company gateway, LiteLLM, DeepSeek, Bedrock proxy – for **Claude Code** |
-| `openai` | `OPENAI_BASE_URL`, `OPENAI_API_KEY`, `OPENAI_MODEL` (+ `--model` for Codex) | OpenRouter, Groq, Mistral, Ollama, vLLM – for **Codex** and other tools |
+| `openai` | Codex: `-c model_providers.cocoon` (key in `COCOON_LLM_API_KEY`) + `-m`; other agents per [type](#agent-types), e.g. `OPENAI_BASE_URL`, `OPENAI_API_KEY`, `OPENAI_MODEL` | OpenRouter, Groq, Mistral, Ollama, vLLM – for **Codex** and other tools |
 | `http` | `<PREFIX>_BASE_URL`, `<PREFIX>_API_KEY` | Any REST API, e.g. internal services |
 
 Each provider has a base URL, the name of the secret holding its key, an auth mode (`bearer`, `x-api-key`, custom header, none),
@@ -791,7 +796,7 @@ Built-in types (editable, resettable). The CLIs live in the shared toolbox – i
 | Type | CLI (npm package) | Custom/local models | Notes |
 |---|---|---|---|
 | `claude-code` | `claude` (`@anthropic-ai/claude-code`) | Anthropic Messages – or any chat server via translation | status hooks, onboarding/trust dialogs skipped |
-| `codex` | `codex` (`@openai/codex`) | OpenAI Responses – or any chat server via translation | `notify` hook, workspace trusted, runs with `--sandbox danger-full-access` (CoCoon isolates) |
+| `codex` | `codex` (`@openai/codex`) | OpenAI Responses – or any chat server via translation | `notify` hook, workspace trusted, runs with `--sandbox danger-full-access` (CoCoon isolates), `OPENAI_API_KEY` passed via `-c model_provider=…` |
 | `opencode` | `opencode` (`opencode-ai`) | Chat / Messages / Responses natively | config passed via `OPENCODE_CONFIG_CONTENT`, `-m cocoon/<model>` |
 | `pi` | `pi` (`@earendil-works/pi-coding-agent`) | Chat / Messages / Responses natively | provider written to `~/.pi/agent/models.json`, `--provider cocoon --model …` |
 | `qwen-code` | `qwen` (`@qwen-code/qwen-code`) | Chat natively | `OPENAI_BASE_URL` / `OPENAI_API_KEY` / `OPENAI_MODEL`, `-m` |
