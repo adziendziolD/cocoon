@@ -4,8 +4,9 @@ import type { Principal } from './principal.ts';
 /**
  * admin: sees and changes how CoCoon itself is set up (credentials, settings, services, users, updates).
  * member: works with it: sandboxes, agents, tasks, files, git. Members cannot read or change the stored credentials
- * through the API. What reaches a sandbox (the GitHub token, and unless COCOON_PROXY_EXTRA_SECRETS=1 the Claude
- * subscription token and the Gemini key) can still be read from a terminal there, and a member has one.
+ * through the API. What reaches a sandbox (the GitHub token, the ChatGPT access token for Codex (never the refresh token),
+ * and unless COCOON_PROXY_EXTRA_SECRETS=1 the Claude subscription token and the Gemini key) can still be read from a
+ * terminal there, and a member has one.
  */
 export type Access = 'admin' | 'member';
 
@@ -38,6 +39,8 @@ export const METHOD_ACCESS: Record<MethodName, Access> = {
   'secrets.list': 'member',
   'secrets.set': 'admin',
   'secrets.delete': 'admin',
+  'codex_login.start': 'admin',
+  'codex_login.status': 'admin',
   'tokens.list': 'admin',
   'tokens.create': 'admin',
   'tokens.revoke': 'admin',

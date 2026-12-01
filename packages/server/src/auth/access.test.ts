@@ -9,6 +9,8 @@ const adminUser: Principal = { kind: 'user', role: 'admin', credentialId: 'sessi
 
 /** Reviewed by hand: changing this list means changing what members may do. */
 const ADMIN_ONLY = [
+  'codex_login.start',
+  'codex_login.status',
   'egress.denied',
   'image.build',
   'notifications.test',

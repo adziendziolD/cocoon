@@ -1,5 +1,6 @@
-import { ADAPTERS, AGENT_TOOLS, DEFAULT_MODEL_FLAG, defaultMaxOutput, localize, parseSkillSource, profileAdapter, profileTool, type Agent, type AgentAdapter, type AgentProfile, type AgentStatus, type ApiStyle, type MethodParams, type MethodResult } from '@cocoon/protocol';
+import { ADAPTERS, AGENT_TOOLS, CODEX_LOGIN_SECRET, DEFAULT_MODEL_FLAG, defaultMaxOutput, localize, parseSkillSource, profileAdapter, profileTool, type Agent, type AgentAdapter, type AgentProfile, type AgentStatus, type ApiStyle, type MethodParams, type MethodResult } from '@cocoon/protocol';
 import { currentLanguage } from '../i18n.ts';
+import { CODEX_AUTH_SCRIPT, sandboxCopy, type CodexLogin } from '../codex-login.ts';
 import type { ServiceManager } from '../services/manager.ts';
 import type { EnvService } from '../env.ts';
 import { placeholderFor, proxiedSecret, type EgressManager } from '../egress.ts';
@@ -51,6 +52,11 @@ export class AgentManager {
   private readonly detectors = new Map<string, StatusDetector>();
   private timer?: NodeJS.Timeout;
   private polling = false;
+  /** Sandbox copy of the ChatGPT login last pushed into all running sandboxes ('' = none, undefined = not yet, so a restart pushes). */
+  private pushedLogin?: string;
+  /** Login pushes run one after another, so an older copy never lands after a newer one. */
+  private loginSync: Promise<void> = Promise.resolve();
+  private loginTimer?: NodeJS.Timeout;
 
   constructor(
     private readonly settings: SettingsService,
@@ -63,6 +69,7 @@ export class AgentManager {
     private readonly egress: EgressManager,
     private readonly services: ServiceManager,
     private readonly envs: EnvService,
+    private readonly codexLogin: CodexLogin,
     private readonly log: (msg: string, err?: unknown) => void,
   ) {}
 
@@ -106,6 +113,13 @@ export class AgentManager {
       // Every repository folder is its own Codex project.
       for (const dir of [sandbox.workdir, ...reposOf(sandbox).filter((r) => r.path).map((r) => `${sandbox.workdir}/${r.path}`)]) {
         await this.driver.exec(handle, ['sh', '-c', CODEX_TRUST_SCRIPT], { env: { WD: dir } });
+      }
+      // The ChatGPT login (without its refresh token). A custom provider replaces it; without one stored, a managed copy goes.
+      // An auth.json set up inside the sandbox (login or API key) stays: it wins there (CODEX_AUTH_SCRIPT).
+      if (!wiring.kinds.size && sandbox.network !== 'none') {
+        const login = await this.codexLogin.current();
+        const res = await this.driver.exec(handle, ['sh', '-c', CODEX_AUTH_SCRIPT], { env: { COCOON_CODEX_AUTH: login ? sandboxCopy(login) : '' }, timeoutMs: 10_000 });
+        if (res.exitCode !== 0) throw new CocoonError('internal', t('error.agentStartFailed', { error: res.stderr.trim() }));
       }
     }
 
@@ -312,10 +326,44 @@ export class AgentManager {
       }
     }
     this.timer = setInterval(() => void this.poll(), pollIntervalMs);
+    // Renew the ChatGPT login in time; onChange also fires on the renewal itself and when a user replaces or deletes it.
+    this.loginTimer = setInterval(() => void this.syncCodexLogin(), 3_600_000);
+    this.secrets.onChange(() => void this.syncCodexLogin());
+    // A sandbox started again may still hold a managed copy that was renewed or deleted while it was stopped.
+    // Not awaited: the push may wait behind a renewal and other pushes, and spawn writes its own copy anyway.
+    this.sandboxes.addHooks({ started: async (sb) => void this.syncCodexLogin(sb) });
+    void this.syncCodexLogin();
   }
 
   stop(): void {
     clearInterval(this.timer);
+    clearInterval(this.loginTimer);
+  }
+
+  /** Pushes a renewed (or removed) ChatGPT login into running sandboxes, or just into `only`. Never rejects. */
+  private syncCodexLogin(only?: SandboxRecord): Promise<void> {
+    return (this.loginSync = this.loginSync.then(() => this.pushCodexLogin(only)).catch((err) => this.log('codex login push failed', err)));
+  }
+
+  /** ONLY_MANAGED leaves logins made inside a sandbox alone. A failed push is retried by the next sync. */
+  private async pushCodexLogin(only?: SandboxRecord): Promise<void> {
+    // A failed renewal (expired, or offline right now) pushes nothing; only a deleted login (undefined) removes the copies.
+    const login = await this.codexLogin.current().catch((err) => (this.log('codex login renewal failed', (err as Error).message), null));
+    if (login === null) return;
+    const copy = login ? sandboxCopy(login) : '';
+    if (!only && copy === this.pushedLogin) return;
+    let ok = true;
+    for (const sb of only ? [only] : this.store.sandboxes()) {
+      if (sb.status !== 'running' || !sb.handle || sb.network === 'none') continue;
+      try {
+        const res = await this.driver.exec(sb.handle, ['sh', '-c', CODEX_AUTH_SCRIPT], { env: { COCOON_CODEX_AUTH: copy, ONLY_MANAGED: '1' }, timeoutMs: 10_000 });
+        if (res.exitCode !== 0) throw new Error(res.stderr.trim());
+      } catch (err) {
+        ok = false;
+        this.log('codex login push failed', err);
+      }
+    }
+    if (ok && !only) this.pushedLogin = copy;
   }
 
   /** Fails early with a helpful message if the agent CLI is not available in the sandbox. */
@@ -337,7 +385,8 @@ export class AgentManager {
    * Secrets for the agent. With the credential proxy enabled, proxied secrets (see PROXIED_SECRETS: Anthropic, OpenAI,
    * Gemini keys, Claude subscription token) are replaced by placeholders plus a base URL pointing at the proxy, so the
    * real value never enters the sandbox. Everything else (notably GITHUB_TOKEN) is passed in plain text.
-   * Default Anthropic/OpenAI keys are skipped when a custom provider of that kind is wired in.
+   * Default Anthropic/OpenAI keys are skipped when a custom provider of that kind is wired in, and OPENAI_API_KEY is
+   * skipped for Codex while a ChatGPT login is stored.
    */
   private secretEnv(profile: AgentProfile, sandbox: SandboxRecord, providerKinds: Set<string>, grants: Set<string>): Record<string, string> {
     // Without a network no credential can be used, and anybody with a shell in the sandbox (see sandbox.exec) could read it.
@@ -345,8 +394,12 @@ export class AgentManager {
     const useProxy = this.viaProxy(sandbox);
     const env: Record<string, string> = {};
     for (const name of profile.secrets) {
+      // The ChatGPT login goes in as a file without its refresh token (spawn), never as an env variable.
+      if (name === CODEX_LOGIN_SECRET) continue;
       // A custom model provider replaces the default Anthropic/OpenAI credentials of the agent.
       if (providerKinds.size && ['ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'OPENAI_API_KEY'].includes(name)) continue;
+      // A stored ChatGPT login wins for Codex: with OPENAI_API_KEY set, Codex would use the key instead of auth.json.
+      if (name === 'OPENAI_API_KEY' && profileAdapter(profile) === 'codex' && this.secrets.resolve(CODEX_LOGIN_SECRET)) continue;
       // GITHUB_TOKEN inside the sandbox is the token chosen for this sandbox / workspace.
       const value = name === 'GITHUB_TOKEN' ? this.secrets.githubToken(sandbox) : this.secrets.resolve(name);
       if (!value) continue;

@@ -191,6 +191,18 @@ export const de = {
   'sandboxesPage.liveAgents': 'Keine aktiven Agenten|{count} Agent|{count} Agenten',
   'sandboxesPage.working': '{count} arbeiten',
   'sandboxesPage.waiting': '{count} warten auf dich',
+
+  // ── CodexLoginDialog ───────────────────────────────────────────────────────
+  'codexLogin.button': 'Mit ChatGPT anmelden',
+  'codexLogin.title': 'Codex mit ChatGPT anmelden',
+  'codexLogin.starting': 'Code wird angefordert …',
+  'codexLogin.step1': 'Öffne diese Seite und melde dich mit deinem ChatGPT-Konto an:',
+  'codexLogin.step2': 'Gib dort diesen Code ein:',
+  'codexLogin.waiting': 'Warte auf die Anmeldung … CoCoon speichert sie danach selbst.',
+  'codexLogin.hint': 'Geräte-Code-Anmeldung muss in den ChatGPT-Sicherheitseinstellungen aktiviert sein. Nur für deine eigene Instanz – OpenAI verbietet, ein Konto mit anderen zu teilen.',
+  'codexLogin.expired': 'Der Code ist abgelaufen. Fordere einen neuen an.',
+  'codexLogin.failed': 'Die Anmeldung ist fehlgeschlagen.',
+  'codexLogin.done': 'ChatGPT-Anmeldung für Codex gespeichert',
 };
 
 export const en: Messages<typeof de> = {
@@ -370,4 +382,15 @@ export const en: Messages<typeof de> = {
   'sandboxesPage.liveAgents': 'No active agents|{count} agent|{count} agents',
   'sandboxesPage.working': '{count} working',
   'sandboxesPage.waiting': '{count} waiting for you',
+
+  'codexLogin.button': 'Sign in with ChatGPT',
+  'codexLogin.title': 'Sign in to Codex with ChatGPT',
+  'codexLogin.starting': 'Requesting a code …',
+  'codexLogin.step1': 'Open this page and sign in with your ChatGPT account:',
+  'codexLogin.step2': 'Enter this code there:',
+  'codexLogin.waiting': 'Waiting for the sign-in … CoCoon stores it by itself afterwards.',
+  'codexLogin.hint': 'Device-code sign-in must be enabled in your ChatGPT security settings. Only for your own instance – OpenAI forbids sharing an account with others.',
+  'codexLogin.expired': 'The code has expired. Request a new one.',
+  'codexLogin.failed': 'The sign-in failed.',
+  'codexLogin.done': 'ChatGPT sign-in for Codex saved',
 };

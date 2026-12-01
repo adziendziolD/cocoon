@@ -1,10 +1,11 @@
 import { z } from 'zod';
-import { isMethodName, methods, type MethodName, type MethodResult, type Methods, type SetupStep } from '@cocoon/protocol';
+import { CODEX_LOGIN_SECRET, isMethodName, methods, type MethodName, type MethodResult, type Methods, type SetupStep } from '@cocoon/protocol';
 import type { ActivityLog } from './activity.ts';
 import type { AgentManager } from './agents/manager.ts';
 import { mayCall, mayUseParams, redactResult } from './auth/access.ts';
 import type { Principal } from './auth/principal.ts';
 import type { AuthService } from './auth/users.ts';
+import type { CodexLogin } from './codex-login.ts';
 import type { EnvService } from './env.ts';
 import type { EgressManager } from './egress.ts';
 import { CocoonError } from './errors.ts';
@@ -56,12 +57,13 @@ export interface RpcContext {
   envs: EnvService;
   issues: IssueService;
   schedules: ScheduleService;
+  codexLogin: CodexLogin;
 }
 
-const CREDENTIAL_SECRETS = ['ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'OPENAI_API_KEY', 'GEMINI_API_KEY'];
+const CREDENTIAL_SECRETS = ['ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'OPENAI_API_KEY', CODEX_LOGIN_SECRET, 'GEMINI_API_KEY'];
 
 export function createRpc(ctx: RpcContext) {
-  const { driver, store, settings, secrets, providers, tokens, auth, images, egress, activity, sandboxes, workspace, agents, workspaces, tasks, notifier, services, updates, ports, envs, issues, schedules } = ctx;
+  const { driver, store, settings, secrets, providers, tokens, auth, images, egress, activity, sandboxes, workspace, agents, workspaces, tasks, notifier, services, updates, ports, envs, issues, schedules, codexLogin } = ctx;
   const ok = { ok: true as const };
 
   const handlers: Handlers = {
@@ -153,6 +155,8 @@ export function createRpc(ctx: RpcContext) {
       activity.add('info', 'activity.secretDeleted', { name: p.name });
       return ok;
     },
+    'codex_login.start': () => codexLogin.start(),
+    'codex_login.status': async (p) => codexLogin.status(p.loginId),
     'tokens.list': async () => tokens.list(),
     'tokens.create': async (p) => {
       const created = tokens.create(p.name);

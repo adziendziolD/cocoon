@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from 'react';
+import { CODEX_LOGIN_SECRET } from '@cocoon/protocol';
 import { Link } from 'react-router-dom';
 import { Bot, Check, Database, ChevronDown, ChevronRight, Hourglass, LayoutDashboard, Minus, PartyPopper, Settings, Terminal } from 'lucide-react';
 import { useAgents, useImages, useSandboxes, useSecrets, useSettings } from '../../../api/queries';
@@ -38,8 +39,8 @@ export function DoneStep() {
   const go = (to: 'agent' | 'dashboard') => finish.mutate(to === 'agent' && agent ? `/agents/${agent.id}` : '/');
 
   const access = [
-    ...(['ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'OPENAI_API_KEY'] as const)
-      .filter((s) => isSecretSet(secrets.data, s) && (s === 'CLAUDE_CODE_OAUTH_TOKEN' || keyVerdicts[s] !== 'rejected'))
+    ...(['ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'OPENAI_API_KEY', CODEX_LOGIN_SECRET] as const)
+      .filter((s) => isSecretSet(secrets.data, s) && (s === 'CLAUDE_CODE_OAUTH_TOKEN' || s === CODEX_LOGIN_SECRET || keyVerdicts[s] !== 'rejected'))
       .map((s) => secretLabel(s, lang)),
     ...usableModelProviders(settings.data, secrets.data).map(([, p]) => p.label),
   ];

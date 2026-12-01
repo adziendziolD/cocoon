@@ -1,11 +1,11 @@
-import { KNOWN_SECRETS, localize, type AgentProfile, type ApiProvider, type Language, type ProviderKind, type SecretInfo } from '@cocoon/protocol';
+import { CODEX_LOGIN_SECRET, KNOWN_SECRETS, localize, profileAdapter, type AgentProfile, type ApiProvider, type Language, type ProviderKind, type SecretInfo } from '@cocoon/protocol';
 import { getLanguage } from '../i18n';
 
 /** Secrets that improve an agent but are never required to start it. */
 export const OPTIONAL_SECRETS = new Set(['GITHUB_TOKEN']);
 
 /** Built-in model credentials that a custom model provider replaces (the provider brings its own model access). */
-const REPLACED_BY_PROVIDER = new Set(['ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'OPENAI_API_KEY', 'GEMINI_API_KEY']);
+const REPLACED_BY_PROVIDER = new Set(['ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'OPENAI_API_KEY', CODEX_LOGIN_SECRET, 'GEMINI_API_KEY']);
 const MODEL_KINDS: ProviderKind[] = ['anthropic', 'openai'];
 
 export interface MissingProviderKey {
@@ -44,6 +44,8 @@ export function checkProfileSecrets(
   const kinds = new Set(used.flatMap(([, p]) => (p ? [p.kind] : [])));
 
   let anyOf = profile.secrets.filter((s) => !OPTIONAL_SECRETS.has(s));
+  // The ChatGPT login is wired by adapter, so saved Codex profiles (without it in `secrets`) count it too.
+  if (anyOf.includes('OPENAI_API_KEY') && profileAdapter(profile) === 'codex') anyOf.push(CODEX_LOGIN_SECRET);
   if (MODEL_KINDS.some((k) => kinds.has(k))) anyOf = anyOf.filter((s) => !REPLACED_BY_PROVIDER.has(s));
 
   const missingProviderKeys: MissingProviderKey[] = [];

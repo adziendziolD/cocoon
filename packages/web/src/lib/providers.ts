@@ -1,5 +1,6 @@
 import {
   ApiProvider,
+  CODEX_LOGIN_SECRET,
   DEFAULT_PROFILES,
   localize,
   profileTool,
@@ -174,7 +175,7 @@ export function hasProviderProfile(agents: Record<string, AgentProfile>, base: A
 // ── AI access ────────────────────────────────────────────────────────────────
 
 /** Built-in secrets that give agents access to an AI model (mirrors the server's setup check). */
-export const CREDENTIAL_SECRETS = ['ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'OPENAI_API_KEY', 'GEMINI_API_KEY'] as const;
+export const CREDENTIAL_SECRETS = ['ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'OPENAI_API_KEY', CODEX_LOGIN_SECRET, 'GEMINI_API_KEY'] as const;
 
 /** Model providers (Anthropic/OpenAI-compatible) that are usable: no key needed or key stored. */
 export function usableModelProviders(settings: Settings | undefined, secrets: SecretInfo[] | undefined): Array<[string, ApiProvider]> {

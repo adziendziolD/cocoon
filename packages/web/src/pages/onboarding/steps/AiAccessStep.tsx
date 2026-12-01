@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { localize, PROVIDER_PRESETS, type AgentTool, type ApiProvider, type ProviderKind } from '@cocoon/protocol';
-import { Bot, BrainCircuit, Check, CircleCheck, Crown, ExternalLink, FilePlus2, KeyRound, Plug, Plus, Sparkles, Zap } from 'lucide-react';
+import { CODEX_LOGIN_SECRET, localize, PROVIDER_PRESETS, type AgentTool, type ApiProvider, type ProviderKind } from '@cocoon/protocol';
+import { Bot, BrainCircuit, Check, CircleCheck, Crown, ExternalLink, FilePlus2, KeyRound, LogIn, Plug, Plus, Sparkles, Zap } from 'lucide-react';
 import { qk } from '../../../api/keys';
 import { useImages, useSecrets, useSettings } from '../../../api/queries';
 import { rpc } from '../../../api/rpc';
@@ -11,6 +11,7 @@ import { Badge } from '../../../components/Badge';
 import { Button } from '../../../components/Button';
 import { BuildLog } from '../../../components/BuildLog';
 import { CodeBlock } from '../../../components/CodeBlock';
+import { CodexLoginButton } from '../../../components/CodexLoginDialog';
 import { CompatBadge, InstallToolButton } from '../../../components/CompatBits';
 import { ModelSelect } from '../../../components/ModelSelect';
 import { ChoiceCard, Field, Input, Select } from '../../../components/Field';
@@ -27,6 +28,7 @@ import {
   BLANK_PROVIDER,
   buildProvider,
   countAiAccess,
+  CREDENTIAL_SECRETS,
   defaultSecretName,
   formFrom,
   hasProviderProfile,
@@ -44,16 +46,17 @@ import { useDraftField, useOnboarding } from '../context';
 import { useKeyVerdicts, type Verdict } from '../keyChecks';
 import { HowTo, StepFrame, StoredSecret } from '../StepFrame';
 
-type Option = 'anthropic' | 'subscription' | 'openai' | 'custom';
+type Option = 'anthropic' | 'subscription' | 'openai' | 'chatgpt' | 'custom';
 
 /** Fixed provider definitions used to verify the built-in keys (no settings entry needed). */
 const ANTHROPIC_TEST: ApiProvider = { label: 'Anthropic', kind: 'anthropic', baseUrl: 'https://api.anthropic.com', secret: 'ANTHROPIC_API_KEY', auth: 'x-api-key', models: [] };
 const OPENAI_TEST: ApiProvider = { label: 'OpenAI', kind: 'openai', baseUrl: 'https://api.openai.com/v1', secret: 'OPENAI_API_KEY', auth: 'bearer', models: [] };
 
-const OPTIONS: Array<{ id: Option; icon: typeof KeyRound; title: 'onboarding.ai.anthropic.title' | 'onboarding.ai.subscription.title' | 'onboarding.ai.openai.title' | 'onboarding.ai.custom.title'; text: 'onboarding.ai.anthropic.card' | 'onboarding.ai.subscription.card' | 'onboarding.ai.openai.card' | 'onboarding.ai.custom.card'; forAgent: string }> = [
+const OPTIONS: Array<{ id: Option; icon: typeof KeyRound; title: `onboarding.ai.${Option}.title`; text: `onboarding.ai.${Option}.card`; forAgent: string }> = [
   { id: 'anthropic', icon: KeyRound, title: 'onboarding.ai.anthropic.title', text: 'onboarding.ai.anthropic.card', forAgent: 'Claude Code' },
   { id: 'subscription', icon: Crown, title: 'onboarding.ai.subscription.title', text: 'onboarding.ai.subscription.card', forAgent: 'Claude Code' },
   { id: 'openai', icon: Sparkles, title: 'onboarding.ai.openai.title', text: 'onboarding.ai.openai.card', forAgent: 'Codex' },
+  { id: 'chatgpt', icon: LogIn, title: 'onboarding.ai.chatgpt.title', text: 'onboarding.ai.chatgpt.card', forAgent: 'Codex' },
   { id: 'custom', icon: Plug, title: 'onboarding.ai.custom.title', text: 'onboarding.ai.custom.card', forAgent: 'OpenCode, Pi, Qwen Code, Codex, Claude Code' },
 ];
 
@@ -65,12 +68,13 @@ export function AiAccessStep() {
   const secrets = useSecrets();
   const [option, setOption] = useDraftField<Option | null>('ai.option', null);
   const keyVerdicts = useKeyVerdicts();
-  const verdicts: Record<Option, Verdict> = { anthropic: keyVerdicts.ANTHROPIC_API_KEY, openai: keyVerdicts.OPENAI_API_KEY, subscription: 'ok', custom: 'ok' };
+  const verdicts: Record<Option, Verdict> = { anthropic: keyVerdicts.ANTHROPIC_API_KEY, openai: keyVerdicts.OPENAI_API_KEY, subscription: 'ok', chatgpt: 'ok', custom: 'ok' };
 
   const configured: Record<Option, boolean> = {
     anthropic: isSecretSet(secrets.data, 'ANTHROPIC_API_KEY'),
     subscription: isSecretSet(secrets.data, 'CLAUDE_CODE_OAUTH_TOKEN'),
     openai: isSecretSet(secrets.data, 'OPENAI_API_KEY'),
+    chatgpt: isSecretSet(secrets.data, CODEX_LOGIN_SECRET),
     custom: usableModelProviders(settings.data, secrets.data).length > 0,
   };
   // A key the provider rejected (401/403) does not count as working access.
@@ -78,8 +82,7 @@ export function AiAccessStep() {
   const count = countAiAccess(settings.data, secrets.data) - rejected.length;
   const unverified = (['anthropic', 'openai'] as const).some((o) => configured[o] && verdicts[o] === 'unverified');
   const chips = [
-    ...(['ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'OPENAI_API_KEY', 'GEMINI_API_KEY'] as const)
-      .filter((s) => isSecretSet(secrets.data, s))
+    ...CREDENTIAL_SECRETS.filter((s) => isSecretSet(secrets.data, s))
       .filter((s) => !(s === 'ANTHROPIC_API_KEY' && rejected.includes('anthropic')) && !(s === 'OPENAI_API_KEY' && rejected.includes('openai')))
       .map((s) => secretLabel(s, lang)),
     ...usableModelProviders(settings.data, secrets.data).map(([, p]) => p.label),
@@ -169,7 +172,52 @@ export function AiAccessStep() {
               note={t('onboarding.ai.openai.note')}
             />
           )}
-          {option === 'subscription' && <SubscriptionPanel />}
+          {option === 'subscription' && (
+            <TokenPanel
+              name="CLAUDE_CODE_OAUTH_TOKEN"
+              placeholder="sk-ant-oat…"
+              intro={t('onboarding.ai.subscription.intro')}
+              steps={[
+                <div key="1" className="space-y-2">
+                  <div>{t('onboarding.ai.subscription.how1')}</div>
+                  <CodeBlock code="npm install -g @anthropic-ai/claude-code" />
+                </div>,
+                <div key="2" className="space-y-2">
+                  <div>{t('onboarding.ai.subscription.how2')}</div>
+                  <CodeBlock code="claude setup-token" />
+                </div>,
+                t('onboarding.ai.subscription.how3'),
+              ]}
+              calloutTitle={t('onboarding.ai.subscription.noVerifyTitle')}
+              calloutText={t('onboarding.ai.subscription.noVerifyText')}
+            />
+          )}
+          {option === 'chatgpt' && (
+            <TokenPanel
+              name={CODEX_LOGIN_SECRET}
+              placeholder='{"auth_mode":"chatgpt",…}'
+              intro={t('onboarding.ai.chatgpt.intro')}
+              primary={
+                <div className="space-y-3">
+                  <CodexLoginButton />
+                  <p className="text-sm leading-relaxed text-fg-muted">{t('onboarding.ai.chatgpt.fallback')}</p>
+                </div>
+              }
+              steps={[
+                <div key="1" className="space-y-2">
+                  <div>{t('onboarding.ai.chatgpt.how1')}</div>
+                  <CodeBlock code="npm install -g @openai/codex" />
+                </div>,
+                <div key="2" className="space-y-2">
+                  <div>{t('onboarding.ai.chatgpt.how2')}</div>
+                  <CodeBlock code={`CODEX_HOME="$(mktemp -d)" sh -c 'codex login && cat "$CODEX_HOME/auth.json"; rm -rf "$CODEX_HOME"'`} />
+                </div>,
+                t('onboarding.ai.chatgpt.how3'),
+              ]}
+              calloutTitle={t('onboarding.ai.chatgpt.calloutTitle')}
+              calloutText={t('onboarding.ai.chatgpt.calloutText')}
+            />
+          )}
           {option === 'custom' && <CustomProviderPanel />}
         </div>
       )}
@@ -271,13 +319,29 @@ function ApiKeyPanel({
   );
 }
 
-// ── Claude subscription token ────────────────────────────────────────────────
+// ── Subscription sign-ins (Claude token, ChatGPT login for Codex) ────────────
 
-function SubscriptionPanel() {
+function TokenPanel({
+  name,
+  placeholder,
+  intro,
+  primary,
+  steps,
+  calloutTitle,
+  calloutText,
+}: {
+  name: string;
+  placeholder: string;
+  intro: string;
+  /** Shown above the paste steps while nothing is stored (or when replacing). */
+  primary?: ReactNode;
+  steps: ReactNode[];
+  calloutTitle: string;
+  calloutText: string;
+}) {
   const t = useT();
   const { lang } = useLanguage();
   const secrets = useSecrets();
-  const name = 'CLAUDE_CODE_OAUTH_TOKEN';
   const info = secrets.data?.find((s) => s.name === name && s.set);
   const [value, setValue] = useDraftField(`secret.${name}`, '');
   const [replace, setReplace] = useState(false);
@@ -289,20 +353,9 @@ function SubscriptionPanel() {
   });
   return (
     <div className="space-y-5">
-      <p className="text-sm leading-relaxed text-fg-muted">{t('onboarding.ai.subscription.intro')}</p>
-      <HowTo
-        steps={[
-          <div key="1" className="space-y-2">
-            <div>{t('onboarding.ai.subscription.how1')}</div>
-            <CodeBlock code="npm install -g @anthropic-ai/claude-code" />
-          </div>,
-          <div key="2" className="space-y-2">
-            <div>{t('onboarding.ai.subscription.how2')}</div>
-            <CodeBlock code="claude setup-token" />
-          </div>,
-          t('onboarding.ai.subscription.how3'),
-        ]}
-      />
+      <p className="text-sm leading-relaxed text-fg-muted">{intro}</p>
+      {(!info || replace) && primary}
+      <HowTo steps={steps} />
       <Field label={secretLabel(name, lang)}>
         {info && !replace ? (
           <StoredSecret info={info}>
@@ -318,7 +371,7 @@ function SubscriptionPanel() {
               if (value.trim()) save.mutate(value.trim());
             }}
           >
-            <SecretInput value={value} onChange={(e) => setValue(e.target.value)} placeholder="sk-ant-oat…" aria-label={secretLabel(name, lang)} className="min-w-60" />
+            <SecretInput value={value} onChange={(e) => setValue(e.target.value)} placeholder={placeholder} aria-label={secretLabel(name, lang)} className="min-w-60" />
             <Button type="submit" variant="primary" loading={save.isPending} disabled={!value.trim()}>
               {t('common.save')}
             </Button>
@@ -326,8 +379,8 @@ function SubscriptionPanel() {
           </form>
         )}
       </Field>
-      <Callout tone="info" title={t('onboarding.ai.subscription.noVerifyTitle')}>
-        {t('onboarding.ai.subscription.noVerifyText')}
+      <Callout tone="info" title={calloutTitle}>
+        {calloutText}
       </Callout>
     </div>
   );

@@ -20,7 +20,7 @@ function fakeStore(initial: Record<string, string> = {}) {
 const PASTED = 'sk-ant-api03-abcdef\n  ghijkl';
 
 describe('SecretsService whitespace normalization', () => {
-  const touched = ['GITHUB_TOKEN', 'CUSTOM_API_KEY', 'MY_SETTING', 'ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'OPENAI_API_KEY', 'GEMINI_API_KEY'];
+  const touched = ['GITHUB_TOKEN', 'CUSTOM_API_KEY', 'MY_SETTING', 'ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'OPENAI_API_KEY', 'GEMINI_API_KEY', 'CODEX_AUTH_JSON'];
   beforeEach(() => {
     for (const name of touched) vi.stubEnv(name, '');
   });
@@ -91,6 +91,42 @@ describe('SecretsService whitespace normalization', () => {
     expect(list.find((s) => s.name === 'ANTHROPIC_API_KEY')).toEqual({ name: 'ANTHROPIC_API_KEY', set: false });
     expect(list.find((s) => s.name === 'CUSTOM_API_KEY')).toMatchObject({ set: true, source: 'store', preview: 'sk-1234…cdef' });
     expect(JSON.stringify(list)).not.toContain('sk-1234567890abcdef');
+  });
+});
+
+describe('SecretsService and the ChatGPT login for Codex', () => {
+  beforeEach(() => vi.stubEnv('CODEX_AUTH_JSON', ''));
+  afterEach(() => vi.unstubAllEnvs());
+
+  const jwt = (claims: object) => `h.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.s`;
+  const auth = {
+    auth_mode: 'chatgpt',
+    tokens: {
+      id_token: jwt({ email: 'mail@example.com', 'https://api.openai.com/auth': { chatgpt_plan_type: 'plus' } }),
+      access_token: jwt({ exp: 2_000_000_000, note: 'two words' }),
+      refresh_token: 'rt-SECRET-refresh',
+      account_id: 'acc-1',
+    },
+  };
+
+  it('refuses anything that is not a Codex ChatGPT login', () => {
+    const { store, secrets } = fakeStore();
+    expect(() => new SecretsService(store).set('CODEX_AUTH_JSON', '{"OPENAI_API_KEY":"sk-1"}')).toThrow(expect.objectContaining({ code: 'bad_request' }));
+    expect(secrets).not.toHaveProperty('CODEX_AUTH_JSON');
+  });
+
+  it('stores a pretty-printed paste as compact JSON and keeps spaces inside values', () => {
+    const { store, secrets } = fakeStore();
+    new SecretsService(store).set('CODEX_AUTH_JSON', `\n${JSON.stringify({ ...auth, note: 'a b' }, null, 2)}\n`);
+    expect(secrets.CODEX_AUTH_JSON!.value).toBe(JSON.stringify({ ...auth, note: 'a b' }));
+  });
+
+  it('previews it as "email · plan" without any token fragment', () => {
+    const { store } = fakeStore({ CODEX_AUTH_JSON: JSON.stringify(auth) });
+    const list = new SecretsService(store).list();
+    expect(list.find((s) => s.name === 'CODEX_AUTH_JSON')).toMatchObject({ set: true, preview: 'mail@example.com · plus' });
+    const text = JSON.stringify(list);
+    for (const token of Object.values(auth.tokens)) expect(text).not.toContain(token.slice(-8));
   });
 });
 

@@ -2,6 +2,7 @@
 import { ActivityLog } from './activity.ts';
 import { AgentManager } from './agents/manager.ts';
 import { AuthService } from './auth/users.ts';
+import { CodexLogin } from './codex-login.ts';
 import { loadConfig } from './config.ts';
 import { setFallbackLanguage, t } from './i18n.ts';
 import { EnvService } from './env.ts';
@@ -54,6 +55,7 @@ const activity = new ActivityLog(bus);
 const settings = new SettingsService(store, bus, config.seedSettings);
 setFallbackLanguage(() => settings.get().general.language);
 const secrets = new SecretsService(store);
+const codexLogin = new CodexLogin(secrets, activity, logProxy);
 const providers = new ProviderService(settings, secrets);
 const tokens = new TokenService(store, config.token);
 const auth = new AuthService(store, tokens, activity, config.auth, { log: logProxy });
@@ -67,7 +69,7 @@ const workspace = new WorkspaceService(sandboxes, driver, secrets);
 const services = new ServiceManager(driver, store, bus, sandboxes, egress, logProxy);
 const envs = new EnvService(store, settings, sandboxes, driver, egress, activity, logProxy);
 sandboxes.addHooks(envs);
-const agents = new AgentManager(settings, secrets, providers, driver, sandboxes, store, bus, egress, services, envs, logProxy);
+const agents = new AgentManager(settings, secrets, providers, driver, sandboxes, store, bus, egress, services, envs, codexLogin, logProxy);
 
 const ports = new PortService(config, driver, store, sandboxes, bus, activity, logProxy);
 
@@ -80,7 +82,7 @@ const schedules = new ScheduleService(store, bus, settings, workspaces, tasks, a
 
 const updates = new UpdateService(config, driver, images, store, bus, activity, () => void shutdown(RESTART_EXIT_CODE), logProxy);
 
-const rpc = createRpc({ driver, store, settings, secrets, providers, tokens, auth, images, egress, activity, sandboxes, workspace, agents, workspaces, tasks, notifier, services, updates, ports, envs, issues, schedules });
+const rpc = createRpc({ driver, store, settings, secrets, providers, tokens, auth, images, egress, activity, sandboxes, workspace, agents, workspaces, tasks, notifier, services, updates, ports, envs, issues, schedules, codexLogin });
 const app = await buildHttpServer({ config, rpc, bus, auth, agents, workspace, ports });
 log = (msg, err) => app.log.warn({ err }, msg);
 

@@ -269,6 +269,17 @@ export const methods = {
     result: SecretInfo,
   },
   'secrets.delete': { description: 'Deletes a stored secret.', params: z.object({ name: z.string() }), result: Ok },
+  'codex_login.start': {
+    description:
+      'Starts a ChatGPT sign-in for Codex (device code): open verificationUrl and enter userCode. The server finishes it and stores CODEX_AUTH_JSON.',
+    params: Empty,
+    result: z.object({ loginId: z.string(), verificationUrl: z.string(), userCode: z.string(), expiresAt: z.string() }),
+  },
+  'codex_login.status': {
+    description: 'State of a sign-in started with codex_login.start.',
+    params: z.object({ loginId: z.string() }),
+    result: z.object({ status: z.enum(['pending', 'done', 'expired', 'failed']), message: z.string().optional() }),
+  },
   'tokens.list': { description: 'API access tokens (values masked).', params: Empty, result: z.array(TokenInfo) },
   'tokens.create': {
     description: 'Creates an API token. The token value is only returned once.',

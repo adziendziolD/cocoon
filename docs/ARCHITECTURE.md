@@ -154,7 +154,8 @@ oder umleiten (`EnvService.set`, Option `restricted`).
 `GEMINI_API_KEY` nur für Gemini CLI; deren Verhalten ist nicht gegen die echten CLIs geprüft) nur einen Platzhalter `cocoon_<sandboxToken>_<NAME>`;
 `ANTHROPIC_BASE_URL` / `OPENAI_BASE_URL` / `GOOGLE_GEMINI_BASE_URL` zeigt auf den Proxy. Der Proxy tauscht den Platzhalter
 (auch in `Authorization: Bearer` und `x-goog-api-key`) gegen den echten Wert und leitet per TLS weiter. Für diese Secrets gelangt
-der echte Wert nie in die Sandbox (getestet für die API-Keys: weder in Env, Dateien noch `/proc`).
+der echte Wert nie in die Sandbox (getestet für die API-Keys: weder in Env, Dateien noch `/proc`). Die ChatGPT-Anmeldung für
+Codex läuft nicht über den Proxy: Sandboxes bekommen den Zugangs-Token (≤10 Tage), nie den Erneuerungs-Token.
 
 **Restrisiko:** Was nicht in `PROXIED_SECRETS` (`packages/server/src/egress.ts`) steht, wird im Klartext als Env-Variable in die Sandbox
 gegeben. Das gilt vor allem für `GITHUB_TOKEN` (`gh`, `git` und die meisten GitHub-Clients sprechen `api.github.com` / `github.com`
@@ -324,6 +325,7 @@ packages/server     cocoond
   src/rpc.ts                Methode → Handler (+ Setup-Checkliste)
   src/mcp.ts                MCP-Server (Tools aus der Registry generiert)
   src/settings.ts · secrets.ts · tokens.ts · providers.ts · activity.ts · images.ts · egress.ts · store.ts
+  src/codex-login.ts        ChatGPT-Anmeldung für Codex: Geräte-Code, zentrale Erneuerung, Sandbox-Kopie
   src/auth/                 Benutzer und Sitzungen, Passwort-Hashing, Anmelde-Drosselung, Zugriffsregeln (access.ts)
   src/i18n.ts               Server-Texte (de/en), Sprache pro Anfrage
   src/sandbox/driver.ts     SandboxDriver-Interface

@@ -322,6 +322,8 @@ describe('ProviderService.defaultModels', () => {
   it('keeps only chat models of OpenAI and falls back on errors', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ data: [{ id: 'gpt-5' }, { id: 'text-embedding-3' }, { id: 'o3' }, { id: 'gpt-4o-audio' }] }), { status: 200 })));
     expect((await service({ OPENAI_API_KEY: 'k' }).defaultModels('codex')).models).toEqual(['gpt-5', 'o3']);
+    // Codex runs on a stored ChatGPT login instead of the key: no API models it could not use.
+    expect(await service({ OPENAI_API_KEY: 'k', CODEX_AUTH_JSON: '{}' }).defaultModels('codex')).toEqual({ models: [], source: 'none' });
     vi.stubGlobal('fetch', vi.fn(async () => new Response('no', { status: 401 })));
     expect(await service({ ANTHROPIC_API_KEY: 'bad' }).defaultModels('claude-code')).toEqual({ models: [...ALIASES], source: 'builtin' });
   });
@@ -377,6 +379,14 @@ describe('ProviderService.testDraft (key binding)', () => {
     stored.LLM_KEY.updatedAt = OLD;
     expect((await svc.testDraft(draft({ baseUrl: 'https://new.example/v1' }))).ok).toBe(true);
     expect((await svc.testDraft(draft({ baseUrl: 'https://other.example/v1' }))).ok).toBe(false);
+  });
+
+  it('never uses the ChatGPT login (with its refresh token) as a provider key', async () => {
+    const fetchMock = stubFetch();
+    const svc = service({ CODEX_AUTH_JSON: { value: '{"tokens":{"refresh_token":"rt-REAL"}}', updatedAt: new Date().toISOString() } });
+    expect(svc.key(draft({ secret: 'CODEX_AUTH_JSON' }))).toBeUndefined();
+    expect((await svc.testDraft(draft({ secret: 'CODEX_AUTH_JSON', baseUrl: 'https://attacker.example/v1' }))).ok).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('tests providers without authentication freely', async () => {

@@ -107,6 +107,22 @@ export const messages = {
   'error.exitCode': { de: 'Exit-Code {code}', en: 'exit code {code}' },
   'error.agentStartFailed': { de: 'Agent konnte nicht gestartet werden: {error}', en: 'Could not start the agent: {error}' },
   'error.agentExited': { de: 'Agent {id} ist beendet', en: 'Agent {id} has exited' },
+  'error.codexLoginInvalid': {
+    de: 'Das ist keine ChatGPT-Anmeldung von Codex. Erwartet wird der Inhalt von auth.json nach „codex login“ (mit „tokens“, „account_id“ und „refresh_token“).',
+    en: 'This is not a Codex ChatGPT login. Paste the contents of auth.json after "codex login" (with "tokens", "account_id" and "refresh_token").',
+  },
+  'error.codexLoginExpired': {
+    de: 'Die ChatGPT-Anmeldung für Codex ist abgelaufen oder wurde widerrufen. Melde dich neu an und ersetze sie unter Einstellungen → Zugangsdaten – oder lösche sie, dann nutzt Codex wieder den OpenAI API-Key.',
+    en: 'The ChatGPT sign-in for Codex has expired or was revoked. Sign in again and replace it under Settings → Credentials, or delete it to run Codex on the OpenAI API key.',
+  },
+  'error.codexDeviceDisabled': {
+    de: 'OpenAI bietet die Anmeldung per Gerätecode gerade nicht an. Füge stattdessen die auth.json ein.',
+    en: 'OpenAI does not offer device-code sign-in right now. Paste auth.json instead.',
+  },
+  'error.codexDeviceFailed': {
+    de: 'Die Anmeldung bei ChatGPT ist fehlgeschlagen ({error}). Bitte erneut versuchen.',
+    en: 'Signing in to ChatGPT failed ({error}). Please try again.',
+  },
   'error.unknownAgentKind': {
     de: 'Unbekannter Agent-Typ „{kind}“ (verfügbar: {available})',
     en: 'Unknown agent type "{kind}" (available: {available})',
@@ -296,6 +312,10 @@ export const messages = {
   'activity.proxyFailed': { de: 'Egress-Proxy konnte nicht gestartet werden: {error}', en: 'Egress proxy could not be started: {error}' },
   'activity.secretSaved': { de: 'Zugangsdaten „{name}“ gespeichert', en: 'Credential "{name}" saved' },
   'activity.secretDeleted': { de: 'Zugangsdaten „{name}“ gelöscht', en: 'Credential "{name}" deleted' },
+  'activity.codexLoginRenewFailed': {
+    de: 'Die ChatGPT-Anmeldung für Codex konnte nicht erneuert werden (HTTP {status}) – bitte neu anmelden.',
+    en: 'The ChatGPT sign-in for Codex could not be renewed (HTTP {status}) – please sign in again.',
+  },
   'activity.envChanged': { de: 'Umgebungsvariablen ({level} „{label}“) geändert: {count}', en: 'Environment variables ({level} "{label}") changed: {count}' },
   'activity.envFileFailed': { de: 'Die .env-Datei in „{sandbox}“ konnte nicht geschrieben werden: {error}', en: 'The .env file in "{sandbox}" could not be written: {error}' },
   'error.envReserved': { de: '„{name}“ wird von CoCoon selbst gesetzt und lässt sich nicht überschreiben.', en: '"{name}" is set by CoCoon itself and cannot be overridden.' },

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { isGithubTokenName, KNOWN_SECRETS, localize, type SecretInfo } from '@cocoon/protocol';
+import { CODEX_LOGIN_SECRET, isGithubTokenName, KNOWN_SECRETS, localize, type SecretInfo } from '@cocoon/protocol';
 import { ExternalLink, KeyRound, Plug, Plus, Trash2 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { qk } from '../../api/keys';
@@ -10,6 +10,7 @@ import { useSaveSecret } from '../../api/useSaveSecret';
 import { Badge } from '../../components/Badge';
 import { Button } from '../../components/Button';
 import { Card, CardHeader } from '../../components/Card';
+import { CodexLoginButton } from '../../components/CodexLoginDialog';
 import { ConfirmDialog, Dialog } from '../../components/Dialog';
 import { Field, Input } from '../../components/Field';
 import { Callout } from '../../components/HelpText';
@@ -190,7 +191,8 @@ function SecretRow({
         </div>
         {!editing && (
           <div className="flex gap-2">
-            <Button size="sm" variant={isSet ? 'secondary' : 'primary'} onClick={() => setEditing(true)}>
+            {name === CODEX_LOGIN_SECRET && <CodexLoginButton size="sm" variant={isSet ? 'secondary' : 'primary'} />}
+            <Button size="sm" variant={isSet || name === CODEX_LOGIN_SECRET ? 'secondary' : 'primary'} onClick={() => setEditing(true)}>
               {isSet ? t('secrets.row.replace') : t('secrets.row.setValue')}
             </Button>
             {isSet && (

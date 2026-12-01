@@ -1,4 +1,4 @@
-import type { AgentAdapter, ApiProvider, ApiStyle, MethodResult, ModelInfo } from '@cocoon/protocol';
+import { CODEX_LOGIN_SECRET, type AgentAdapter, type ApiProvider, type ApiStyle, type MethodResult, type ModelInfo } from '@cocoon/protocol';
 import { CocoonError } from './errors.ts';
 import { t } from './i18n.ts';
 import type { SecretsService } from './secrets.ts';
@@ -92,7 +92,8 @@ export class ProviderService {
   }
 
   key(provider: ApiProvider): string | undefined {
-    return provider.secret && provider.auth !== 'none' ? this.secrets.resolve(provider.secret) : undefined;
+    // The ChatGPT login holds a refresh token that may only go to auth.openai.com, never to a provider URL.
+    return provider.secret && provider.secret !== CODEX_LOGIN_SECRET && provider.auth !== 'none' ? this.secrets.resolve(provider.secret) : undefined;
   }
 
   /** Models for an agent's default credentials (no custom provider): vendor listing with the stored key, else built-in aliases. */
@@ -101,6 +102,8 @@ export class ProviderService {
     if (!vendor) return { models: [], source: 'none' };
     const builtin = BUILTIN_MODELS[vendor]!;
     const fallback = { models: builtin, source: builtin.length ? ('builtin' as const) : ('none' as const) };
+    // Codex runs on a stored ChatGPT login instead of the key (AgentManager.secretEnv), and that backend rejects many API models.
+    if (adapter === 'codex' && this.secrets.resolve(CODEX_LOGIN_SECRET)) return fallback;
     const apiKey = this.secrets.resolve(vendor === 'anthropic' ? 'ANTHROPIC_API_KEY' : vendor === 'openai' ? 'OPENAI_API_KEY' : 'GEMINI_API_KEY');
     // Claude subscription token: the same listing, authorized as OAuth bearer token.
     const oauth = vendor === 'anthropic' && !apiKey ? this.secrets.resolve('CLAUDE_CODE_OAUTH_TOKEN') : undefined;

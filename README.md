@@ -108,7 +108,7 @@ On a fresh installation the **onboarding wizard** opens automatically and guides
 |---|---|
 | 1. Welcome | What CoCoon is, language choice (optionally also for server messages) |
 | 2. System check | Live status of Docker, sandbox image (with build log) and egress proxy |
-| 3. AI access | Anthropic API key, Claude subscription token, OpenAI API key or a custom API provider – keys are verified against the provider; rejected keys block the step |
+| 3. AI access | Anthropic API key, Claude subscription token, OpenAI API key, ChatGPT plan (*Sign in with ChatGPT*) or a custom API provider – keys are verified against the provider; rejected keys block the step |
 | 4. GitHub *(optional)* | Token for private repositories, push and pull requests, with step-by-step instructions |
 | 5. Safety & defaults | Default internet access and size for new sandboxes |
 | 6. First sandbox | Name and optional repository – created right away |
@@ -172,7 +172,7 @@ Everyone sees the same sandboxes, agents, tasks and activity: accounts separate 
 Treat members like colleagues you trust with a shell on the sandboxes: they can run any code there, choose the network
 mode, and see what other users did. The image and the runtime (gVisor, Kata) of a sandbox are an admin's choice: members get the
 defaults from the settings and the server refuses both from them. Whatever reaches a sandbox can be read from a terminal in it: the GitHub token (it cannot go
-through the credential proxy) and, unless `COCOON_PROXY_EXTRA_SECRETS=1`, the Claude subscription token and the Gemini key. Sandboxes
+through the credential proxy), the ChatGPT access token for Codex (never its refresh token) and, unless `COCOON_PROXY_EXTRA_SECRETS=1`, the Claude subscription token and the Gemini key. Sandboxes
 without a network get no credentials at all. Which GitHub token a sandbox or workspace uses is an admin's choice: members stay with
 the default `GITHUB_TOKEN` (or the token an admin set on the workspace) and the server refuses any other name from them. Give CoCoon
 GitHub tokens with minimal scope and rotate them when a member leaves.
@@ -296,7 +296,8 @@ never appear in a command line (`ps`/`docker top`).
   `github.com` / `api.github.com` directly over TLS and offer no base URL to redirect, so the token is readable inside the sandbox
   and, while `github.com` is allowlisted, can be exfiltrated (e.g. via a gist). Use a fine-grained token limited to the needed
   repositories and permissions, and remove `github.com` from the allowlist if agents do not need to push. The same applies to
-  secrets of other agents that are not on the proxy list (e.g. `GEMINI_API_KEY` for Pi).
+  secrets of other agents that are not on the proxy list (e.g. `GEMINI_API_KEY` for Pi). ChatGPT sign-in for Codex is not
+  proxied: sandboxes get the access token (≤10 days), never the refresh token.
 - cocoond writes the policy to `.data/egress/policy.json`; the proxy reloads it immediately and acknowledges the version,
   so e.g. a repository clone only starts once the proxy knows the new sandbox.
 
@@ -319,6 +320,7 @@ it as a dedicated user on a dedicated host, or prefer rootless Podman / bubblewr
 | `ANTHROPIC_API_KEY` | Claude Code (via credential proxy in egress mode) |
 | `CLAUDE_CODE_OAUTH_TOKEN` | Claude Code with a Claude Pro/Max subscription (`claude setup-token`) |
 | `OPENAI_API_KEY` | Codex (via credential proxy in egress mode) |
+| `CODEX_AUTH_JSON` | Codex with a ChatGPT plan (Plus/Pro/Business/Enterprise): *Sign in with ChatGPT*, or the auth.json of a separate `codex login`. CoCoon renews it; agents only get the access token |
 | `GITHUB_TOKEN` | Private repositories, push, pull requests (fine-grained token: *Contents* + *Pull requests* read/write) |
 
 Codex reads neither `OPENAI_API_KEY` nor `OPENAI_BASE_URL` itself; CoCoon hands it the key through a model-provider override
@@ -327,6 +329,32 @@ A configured key wins over a `codex login` made inside the sandbox and over a `m
 an agent type whose command sets `-c model_provider=…` itself keeps its own provider.
 
 Any other secret name can be added and referenced by agent types or providers.
+
+### ChatGPT plan for Codex
+
+Codex can run on a ChatGPT plan instead of an API key. In *Settings → Credentials* (row *ChatGPT sign-in (Codex)*) or in the
+onboarding, click **Sign in with ChatGPT**: CoCoon shows a code, you open `https://auth.openai.com/codex/device`, sign in and enter
+it, and cocoond stores the login. Device-code sign-in must be enabled in your ChatGPT security settings. Fallback: sign in on your
+own computer in a separate, temporary `CODEX_HOME` (so your local Codex keeps its own login) and paste the output there:
+
+```bash
+CODEX_HOME="$(mktemp -d)" sh -c 'codex login && cat "$CODEX_HOME/auth.json"; rm -rf "$CODEX_HOME"'
+```
+
+How it works: the login is stored encrypted like every secret. cocoond renews it when less than 2 days remain (checked hourly and
+before each Codex start) with `POST https://auth.openai.com/oauth/token`, the same request the Codex CLI makes. Sandboxes get
+`~/.codex/auth.json` with the access token and a placeholder refresh token, so any number of sandboxes can run in parallel and
+`codex logout` in a sandbox does not sign CoCoon out. Renewed tokens are pushed into running sandboxes (and into a stopped one
+when it starts again). An auth.json set up inside a sandbox (its own `codex login` or API key) wins in that sandbox: neither
+these pushes nor a Codex start through CoCoon replace it. A custom OpenAI-compatible provider on the agent type replaces the
+login. Otherwise the ChatGPT sign-in wins over `OPENAI_API_KEY` for Codex (other agents still get the key); delete the
+sign-in to run Codex on the key.
+
+Limits: the access token can be read in the sandbox, like `GITHUB_TOKEN`. `chatgpt.com` and `auth.openai.com` must stay
+allowlisted. Usage counts against the plan's limits across all sandboxes. With several users, every member's Codex runs on this
+account, and OpenAI's terms forbid sharing an account: use it for your own instance. An agent running for days on a toolbox
+Codex older than about February 2026 must be restarted after a renewal. Deleting the secret removes the managed copies from the
+sandboxes; the OpenAI session itself ends only when you sign out in ChatGPT (not verified).
 
 ### Custom API providers (*Settings → API providers*)
 

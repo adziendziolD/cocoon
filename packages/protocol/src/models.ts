@@ -249,8 +249,8 @@ export const DEFAULT_PROFILES: Record<string, AgentProfile> = {
   codex: AgentProfile.parse({
     label: 'OpenAI Codex',
     description: {
-      de: 'OpenAIs Coding-Agent. Braucht einen OpenAI API-Key oder einen eigenen OpenAI-kompatiblen Anbieter.',
-      en: "OpenAI's coding agent. Needs an OpenAI API key or a custom OpenAI-compatible provider.",
+      de: 'OpenAIs Coding-Agent. Braucht ein ChatGPT-Abo, einen OpenAI API-Key oder einen eigenen OpenAI-kompatiblen Anbieter.',
+      en: "OpenAI's coding agent. Needs a ChatGPT plan, an OpenAI API key or a custom OpenAI-compatible provider.",
     },
     command: ['codex'],
     promptMode: 'arg',
@@ -598,6 +598,9 @@ export const Settings = z.object({
 });
 export type Settings = z.infer<typeof Settings>;
 
+/** auth.json of a Codex ChatGPT sign-in; cocoond renews it and gives sandboxes a copy without the refresh token. */
+export const CODEX_LOGIN_SECRET = 'CODEX_AUTH_JSON';
+
 /** Secrets the UI explains to users. Custom names are allowed as well. */
 export const KNOWN_SECRETS: Record<string, { label: LocalizedText; description: LocalizedText; helpUrl?: string }> = {
   ANTHROPIC_API_KEY: {
@@ -622,6 +625,14 @@ export const KNOWN_SECRETS: Record<string, { label: LocalizedText; description: 
       en: 'For OpenAI Codex. Starts with "sk-". Create one at platform.openai.com → API keys.',
     },
     helpUrl: 'https://platform.openai.com/api-keys',
+  },
+  [CODEX_LOGIN_SECRET]: {
+    label: { de: 'ChatGPT-Anmeldung (Codex)', en: 'ChatGPT sign-in (Codex)' },
+    description: {
+      de: 'Für OpenAI Codex mit einem ChatGPT-Abo (Plus, Pro, Business, Enterprise). Am einfachsten über „Mit ChatGPT anmelden“, sonst den Inhalt der auth.json nach „codex login“ in einem eigenen, temporären CODEX_HOME einfügen. CoCoon erneuert die Anmeldung selbst; Agenten sehen nur den Zugangs-Token. Für Codex hat die Anmeldung Vorrang vor OPENAI_API_KEY. Nur für die eigene Instanz – OpenAI verbietet, ein Konto mit anderen zu teilen.',
+      en: 'For OpenAI Codex with a ChatGPT plan (Plus, Pro, Business, Enterprise). Easiest via "Sign in with ChatGPT", or paste the contents of auth.json after "codex login" in a separate, temporary CODEX_HOME. CoCoon renews the sign-in itself; agents only see the access token. For Codex the sign-in wins over OPENAI_API_KEY. Only for your own instance – OpenAI forbids sharing an account with others.',
+    },
+    helpUrl: 'https://learn.chatgpt.com/docs/auth',
   },
   GEMINI_API_KEY: {
     label: { de: 'Gemini API-Key', en: 'Gemini API key' },

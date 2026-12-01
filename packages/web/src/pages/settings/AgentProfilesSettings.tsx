@@ -4,6 +4,7 @@ import {
   ADAPTERS,
   AgentAdapter,
   AgentTool,
+  CODEX_LOGIN_SECRET,
   DEFAULT_PROFILES,
   joinCommand,
   KNOWN_SECRETS,
@@ -199,9 +200,10 @@ export function AgentProfilesSettings() {
   const providers = settings.data?.providers ?? {};
   // Provider keys are wired in via "API providers", not as plain secrets – keep them out of the checkbox list.
   const providerSecrets = new Set(Object.values(providers).flatMap((p) => (p.secret ? [p.secret] : [])));
+  // The ChatGPT login is wired by adapter (as a file, never as env) – a checkbox for it would do nothing.
   const secretNames = Array.from(
     new Set([...Object.keys(KNOWN_SECRETS), ...(secrets.data ?? []).map((s) => s.name).filter((n) => !providerSecrets.has(n)), ...(draft?.secrets ?? [])]),
-  );
+  ).filter((n) => n !== CODEX_LOGIN_SECRET || draft?.secrets.includes(n));
   // Providers no agent type uses yet: suggest the best compatible agent for them.
   const suggestions = Object.entries(providers).flatMap(([id, p]) => {
     if (!isModelProvider(p)) return [];
