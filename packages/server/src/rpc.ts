@@ -241,6 +241,8 @@ export function createRpc(ctx: RpcContext) {
     'task.reject': (p) => tasks.reject(p.taskId, p.feedback),
     'task.mark_finished': async (p) => tasks.markFinished(p.taskId),
     'task.stop': async (p) => tasks.stop(p.taskId),
+    'task.plan': async (p) => tasks.plan(p),
+    'task.apply_plan': async (p) => tasks.applyPlan(p.taskId),
 
     'schedule.list': async (p) => schedules.list(p.workspaceId),
     'schedule.get': async (p) => schedules.get(p.scheduleId),

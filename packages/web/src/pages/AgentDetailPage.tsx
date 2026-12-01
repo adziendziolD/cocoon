@@ -1,7 +1,7 @@
 import { useCallback, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { joinCommand, type Agent } from '@cocoon/protocol';
-import { ArrowRightLeft, Bot, Check, CircleStop, Hand, MessageSquare, Play, RefreshCw, Send, Info, X } from 'lucide-react';
+import { ArrowRightLeft, Bot, Check, CircleStop, Hand, Play, RefreshCw, X } from 'lucide-react';
 import { qk } from '../api/keys';
 import { useAgent, useSandbox, useSettings } from '../api/queries';
 import { isNotFound, rpc } from '../api/rpc';
@@ -11,8 +11,8 @@ import { Button, ButtonLink } from '../components/Button';
 import { Card, CardBody, CardHeader, DetailList, PageHeader } from '../components/Card';
 import { ConfirmDialog } from '../components/Dialog';
 import { EmptyState } from '../components/EmptyState';
-import { Checkbox, Textarea } from '../components/Field';
 import { InfoTip } from '../components/HelpText';
+import { MessageBox } from '../components/MessageBox';
 import { profileLabel } from '../components/SpawnAgentDialog';
 import { SwitchAgentDialog } from '../components/SwitchAgentDialog';
 import { limitsSummary } from '../components/ModelLimits';
@@ -20,7 +20,6 @@ import { ErrorState, LoadingState } from '../components/States';
 import { AgentConsole, TerminalStatus } from '../components/AgentConsole';
 import type { TerminalState } from '../components/Terminal';
 import { useLanguage, useT, type MessageKey } from '../i18n';
-import { cn } from '../lib/cn';
 import { formatDateTime, formatRelative } from '../lib/format';
 import { agentStatusMeta } from '../lib/status';
 
@@ -258,51 +257,5 @@ function AgentView({ agent }: { agent: Agent }) {
         message={t('agentDetail.stopConfirmText')}
       />
     </>
-  );
-}
-
-function MessageBox({ agentId }: { agentId: string }) {
-  const t = useT();
-  const [text, setText] = useState('');
-  const [submit, setSubmit] = useState(true);
-  const send = useAction((v: { text: string; submit: boolean }) => rpc('agent.send_input', { agentId, ...v }), {
-    success: t('agentDetail.msg.sent'),
-    error: t('agentDetail.msg.failed'),
-    onSuccess: () => setText(''),
-  });
-  const go = () => text.trim() && send.mutate({ text, submit });
-  return (
-    <Card>
-      <CardHeader
-        title={
-          <span className="flex items-center gap-2">
-            <MessageSquare className="size-4 text-fg-muted" /> {t('agentDetail.msg.title')}
-          </span>
-        }
-      />
-      <CardBody className="space-y-3">
-        <Textarea
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-          rows={4}
-          placeholder={t('agentDetail.msg.placeholder')}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-              e.preventDefault();
-              go();
-            }
-          }}
-        />
-        <div className="flex items-center justify-between gap-2">
-          <Checkbox checked={submit} onChange={setSubmit} label={t('agentDetail.msg.pressEnter')} />
-          <Button variant="primary" size="sm" icon={<Send className="size-3.5" />} disabled={!text.trim()} loading={send.isPending} onClick={go}>
-            {t('agentDetail.msg.send')}
-          </Button>
-        </div>
-        <p className={cn('flex items-start gap-1.5 text-xs text-fg-subtle')}>
-          <Info className="mt-px size-3 shrink-0" /> {t('agentDetail.msg.hint')}
-        </p>
-      </CardBody>
-    </Card>
   );
 }

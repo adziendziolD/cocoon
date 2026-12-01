@@ -776,6 +776,20 @@ export const methods = {
     result: Task,
   },
   'task.stop': { description: 'Stops the running agent of a task and moves it back to the backlog.', mcp: true, params: TaskRef, result: Task },
+  'task.plan': {
+    description:
+      'Starts an agent that plans a backlog task with you in the task sandbox; the task stays in the backlog. Talk to it with agent.send_input (agent id: planAgentId of the task). After every turn its plan is in task.plan; starting, queueing or deleting the task ends the planning. Agent type, model and providers default to those of the task.',
+    mcp: true,
+    params: TaskRef.extend({
+      agentKind: z.string().optional(),
+      model: z.string().optional(),
+      providers: z.array(z.string()).optional(),
+      contextWindow: z.number().int().min(1024).optional(),
+      maxOutputTokens: z.number().int().min(256).optional(),
+    }),
+    result: Task,
+  },
+  'task.apply_plan': { description: 'Makes the plan of the planning agent (task.plan) the task description.', params: TaskRef, result: Task },
 
   // ── scheduled agents ──────────────────────────────────────────────────────
   'schedule.list': {

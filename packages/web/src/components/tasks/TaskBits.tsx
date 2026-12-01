@@ -1,4 +1,4 @@
-import { Fragment } from 'react';
+import { Fragment, type ReactNode } from 'react';
 import { localize, type TaskPriority, type TaskStatus, type Workflow } from '@cocoon/protocol';
 import { ArrowDown, ChevronRight, Flag, Hand, Workflow as WorkflowIcon } from 'lucide-react';
 import { useLanguage, useT } from '../../i18n';
@@ -17,6 +17,19 @@ export function TaskStatusBadge({ status, className }: { status: TaskStatus; cla
       <StatusDot tone={m.tone} animated={m.animated} />
       {m.label}
     </Badge>
+  );
+}
+
+/** Titled block of the task drawer. */
+export function Section({ title, action, children }: { title: ReactNode; action?: ReactNode; children: ReactNode }) {
+  return (
+    <section>
+      <div className="mb-2 flex items-center justify-between gap-2">
+        <h3 className="text-xs font-semibold tracking-wide text-fg-subtle uppercase">{title}</h3>
+        {action}
+      </div>
+      {children}
+    </section>
   );
 }
 

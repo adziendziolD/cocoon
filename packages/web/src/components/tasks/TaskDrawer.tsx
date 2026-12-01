@@ -19,6 +19,7 @@ import {
   Pencil,
   Play,
   RotateCcw,
+  Sparkles,
   Trash2,
   Workflow as WorkflowIcon,
   X,
@@ -40,8 +41,9 @@ import { Callout } from '../HelpText';
 import { ErrorState, LoadingState } from '../States';
 import { ReportBadge, ScheduledTag } from '../schedules/ScheduleBits';
 import { WorkspaceTag } from '../WorkspaceSwitcher';
-import { PriorityIcon, StageChips, TaskStatusBadge } from './TaskBits';
+import { PriorityIcon, Section, StageChips, TaskStatusBadge } from './TaskBits';
 import { TaskImageGallery } from './TaskImages';
+import { PlanDialog, PlanningSection } from './TaskPlanning';
 import { useOpenInCockpit, useOpenTask, useTaskActions } from './useTaskActions';
 
 /** Slide-over with everything about one task. Opened anywhere via `?task=<id>` (see useOpenTask). */
@@ -54,8 +56,10 @@ export function TaskDrawer() {
   useEffect(() => {
     if (!taskId) return;
     const onKey = (e: KeyboardEvent) => {
-      // Only when focus is not inside a dialog or the drawer's terminal.
-      if (e.key === 'Escape' && !document.querySelector('[role="dialog"][aria-modal="true"]') && !(e.target as HTMLElement)?.closest?.('.xterm')) openTask(null);
+      // Only when focus is not inside a dialog, the drawer's terminal or a text field.
+      const target = e.target as HTMLElement | null;
+      const typing = target?.closest?.('.xterm, input, textarea') || target?.isContentEditable;
+      if (e.key === 'Escape' && !document.querySelector('[role="dialog"][aria-modal="true"]') && !typing) openTask(null);
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
@@ -133,7 +137,9 @@ function TaskDetail({ task, allTasks, onClose }: { task: Task; allTasks: Task[];
   const { start, approve, markFinished, stop, remove, update } = useTaskActions();
   const reviewOnApprove = useWorkspaces().data?.find((w) => w.id === task.workspaceId)?.review?.enabled;
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [planOpen, setPlanOpen] = useState(false);
   const agent = task.agentId ? agents.data?.find((a) => a.id === task.agentId) : undefined;
+  const planner = task.planAgentId ? agents.data?.find((a) => a.id === task.planAgentId) : undefined;
   const sandbox = task.sandboxId ? sandboxes.data?.find((s) => s.id === task.sandboxId) : undefined;
   const run = taskRunLabel(task, settings.data, lang);
   const wf = task.workflowId ? settings.data?.workflows[task.workflowId] : undefined;
@@ -227,6 +233,11 @@ function TaskDetail({ task, allTasks, onClose }: { task: Task; allTasks: Task[];
               {t('taskDrawer.toQueue')}
             </Button>
           )}
+          {s === 'backlog' && (!planner || planner.status === 'exited') && task.noteKey !== 'note.planStarting' && (
+            <Button size="sm" icon={<Sparkles className="size-3.5" />} onClick={() => setPlanOpen(true)} title={t('taskPlan.startHint')}>
+              {t('taskPlan.start')}
+            </Button>
+          )}
           {s === 'running' && (
             <Button size="sm" icon={<CircleStop className="size-3.5" />} loading={stop.isPending} onClick={() => stop.mutate(task.id)}>
               {t('taskCard.stop')}
@@ -246,6 +257,8 @@ function TaskDetail({ task, allTasks, onClose }: { task: Task; allTasks: Task[];
         </div>
 
         {task.note && s !== 'failed' && <p className="text-sm text-fg-muted italic">{task.note}</p>}
+
+        {task.planAgentId && <PlanningSection task={task} sandboxStatus={sandbox?.status} onNavigate={onClose} />}
 
         {task.report && (
           <Section title={t('schedule.reportTitle')} action={<ReportBadge report={task.report} />}>
@@ -421,6 +434,7 @@ function TaskDetail({ task, allTasks, onClose }: { task: Task; allTasks: Task[];
         )}
       </div>
 
+      <PlanDialog task={task} open={planOpen} onClose={() => setPlanOpen(false)} />
       <ConfirmDialog
         open={confirmDelete}
         onClose={() => setConfirmDelete(false)}
@@ -439,18 +453,6 @@ function TaskDetail({ task, allTasks, onClose }: { task: Task; allTasks: Task[];
         }
       />
     </>
-  );
-}
-
-function Section({ title, action, children }: { title: ReactNode; action?: ReactNode; children: ReactNode }) {
-  return (
-    <section>
-      <div className="mb-2 flex items-center justify-between gap-2">
-        <h3 className="text-xs font-semibold tracking-wide text-fg-subtle uppercase">{title}</h3>
-        {action}
-      </div>
-      {children}
-    </section>
   );
 }
 

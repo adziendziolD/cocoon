@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { cronError, isValidTimeZone } from './cron.ts';
 import { stripCodeFence } from './strings.ts';
 import type { LocalizedText } from './models.ts';
-import { TaskPriority, type TaskReport } from './orchestration.ts';
+import { TaskPriority, type TaskPlan, type TaskReport } from './orchestration.ts';
 
 /** What a scheduled agent does; "custom" is a free prompt. The others prefill the prompt (it stays editable). */
 export const ScheduleTemplate = z.enum(['checks', 'dependencies', 'security', 'custom']);
@@ -132,6 +132,31 @@ export function parseReport(raw: string, at = new Date().toISOString()): TaskRep
     const summary = typeof json.summary === 'string' && json.summary.trim() ? json.summary.trim().slice(0, 4000) : undefined;
     const details = typeof json.report === 'string' && json.report.trim() ? json.report.trim().slice(0, 50_000) : undefined;
     return { status, summary, details, at };
+  } catch {
+    return { status: 'missing', at };
+  }
+}
+
+/** What a planning agent has to do besides planning: keep its current plan as JSON in `dir`/plan.json, change nothing else. */
+export function planInstructions(dir: string): string {
+  return [
+    '',
+    '---',
+    'Write your plan as JSON to ' + dir + '/plan.json (the folder exists; it is excluded from git):',
+    '{"summary": "one or two sentences", "plan": "the full plan in Markdown"}',
+    'Write it as soon as you have a first plan, and rewrite the whole file every time the plan changes, so it always holds the current plan. The user sees it next to this chat.',
+    'This is planning only: do not change, create or delete files in the repositories, do not commit and do not push. The folder ' + dir + ' is the only place you write to.',
+    'When something is unclear, ask the user and wait for the answer.',
+  ].join('\n');
+}
+
+/** Plan JSON of a planning agent; anything without a readable plan counts as "missing". */
+export function parsePlan(raw: string, at = new Date().toISOString()): TaskPlan {
+  try {
+    const json = JSON.parse(stripCodeFence(raw)) as { summary?: unknown; plan?: unknown };
+    const summary = typeof json.summary === 'string' && json.summary.trim() ? json.summary.trim().slice(0, 4000) : undefined;
+    const plan = typeof json.plan === 'string' && json.plan.trim() ? json.plan.trim().slice(0, 50_000) : undefined;
+    return plan ? { status: 'ok', summary, plan, at } : { status: 'missing', at };
   } catch {
     return { status: 'missing', at };
   }

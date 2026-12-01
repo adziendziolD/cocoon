@@ -35,23 +35,33 @@ function engine() {
   let spawnGate: Promise<void> = Promise.resolve();
   let shGate: Promise<void> = Promise.resolve();
   let checkGate: Promise<void> = Promise.resolve();
+  let createGate: Promise<void> = Promise.resolve();
   // Loop tests: results of the requirement check (first in, first out; default = met), and what the agents were sent.
   const checkResults: ({ exitCode: number; output: string } | Error)[] = [];
   const checked: string[] = [];
-  const spawned: { id: string; kind: string; prompt?: string }[] = [];
+  const spawned: { id: string; kind: string; prompt?: string; model?: string; contextWindow?: number; args?: string[]; env?: Record<string, string> }[] = [];
   const sent: string[] = [];
   // What shell commands in the sandbox print: the verdict file of a review agent in the review tests.
   let shOutput = '';
-  const hold = (which: 'spawn' | 'sh' | 'check') => {
+  // The plan file of a planning agent (undefined: there is none).
+  let planFile: string | undefined;
+  let planRead = { truncated: false, encoding: 'utf8' };
+  const writePlan = (content: string | undefined, read: { truncated?: boolean; encoding?: string } = {}) => {
+    planFile = content;
+    planRead = { truncated: false, encoding: 'utf8', ...read };
+  };
+  const hold = (which: 'spawn' | 'sh' | 'check' | 'create') => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => (release = resolve));
     if (which === 'spawn') spawnGate = gate;
     else if (which === 'check') checkGate = gate;
+    else if (which === 'create') createGate = gate;
     else shGate = gate;
     return release;
   };
   const sandboxes = {
     create: async (_p: unknown, opts: { taskId?: string }) => {
+      await createGate;
       const record = { id: `sb_${++sandboxNo}`, name: 'x', status: 'running', workdir: '/workspace', taskId: opts.taskId, workspaceId: ws.id, createdAt: 'x', proxyToken: 't' } as unknown as SandboxRecord;
       store.putSandbox(record);
       return record;
@@ -75,12 +85,16 @@ function engine() {
     write: async (p: { path: string; content: string }) => {
       written.push({ path: p.path, content: p.content });
     },
+    read: async (_sandboxId: string, path: string) => {
+      if (planFile === undefined) throw new Error(`${path} not found`);
+      return { path, content: planFile, size: planFile.length, ...planRead };
+    },
   } as unknown as FilesService;
   const agents = {
-    spawn: async (p: { sandboxId: string; kind: string; prompt?: string }) => {
+    spawn: async (p: { sandboxId: string; kind: string; prompt?: string; model?: string; contextWindow?: number; args?: string[]; env?: Record<string, string> }) => {
       await spawnGate;
       const agent = { id: `ag_${++agentNo}`, sandboxId: p.sandboxId, kind: p.kind, status: 'working' } as Agent;
-      spawned.push({ id: agent.id, kind: p.kind, prompt: p.prompt });
+      spawned.push({ id: agent.id, kind: p.kind, prompt: p.prompt, model: p.model, contextWindow: p.contextWindow, args: p.args, env: p.env });
       store.putAgent(agent);
       return agent;
     },
@@ -110,7 +124,7 @@ function engine() {
   const verdict = (value: 'approved' | 'changes_requested' | 'missing', summary = 'Add a test for the empty case') => {
     shOutput = value === 'missing' ? '' : JSON.stringify({ verdict: value, summary });
   };
-  return { store, tasks, settings, workspaces, ws, report, status, killed, hold, verdict, checkResults, checked, spawned, sent, written, dropped };
+  return { store, tasks, settings, workspaces, ws, report, status, killed, hold, verdict, checkResults, checked, spawned, sent, written, dropped, writePlan };
 }
 
 /** Starts a task and waits until its agent is spawned. */
@@ -683,5 +697,204 @@ describe('TaskService: images', () => {
     expect(attachmentName('../../etc/passwd', 'image/png', [])).toBe('passwd.png');
     expect(attachmentName('Übersicht – Entwurf.jpeg', 'image/jpeg', [])).toBe('Ubersicht-Entwurf.jpg');
     expect(attachmentName('...', 'image/gif', ['image.gif'])).toBe('image-2.gif');
+  });
+});
+
+describe('TaskService: planning in the backlog', () => {
+  /** A backlog task with a live planning agent. */
+  async function planning(e: ReturnType<typeof engine>, params: { model?: string } = {}, limits: { contextWindow?: number } = {}) {
+    const task = e.tasks.create({ workspaceId: e.ws.id, title: 'Add dark mode', description: 'Users want a dark theme', ...params });
+    e.tasks.plan({ taskId: task.id, ...limits });
+    await vi.waitFor(() => expect(e.store.task(task.id)?.planAgentId).toBeDefined());
+    return e.store.task(task.id)!;
+  }
+
+  it('starts a planner without a GitHub token, and the task stays an untouched backlog task', async () => {
+    const e = engine();
+    const task = await planning(e, { model: 'opus' }, { contextWindow: 200_000 });
+    const dir = `/workspace/.cocoon/plan/${task.id}`;
+    expect(task).toMatchObject({ status: 'backlog', runs: [], noteKey: undefined });
+    expect(task.agentId).toBeUndefined();
+    expect(e.spawned).toHaveLength(1);
+    const [planner] = e.spawned;
+    expect(planner).toMatchObject({ id: task.planAgentId, kind: 'claude-code', model: 'opus', contextWindow: 200_000, env: { GITHUB_TOKEN: '', GH_TOKEN: '', COCOON_PLAN_DIR: dir } });
+    expect(planner!.prompt).toContain('Users want a dark theme');
+    expect(planner!.prompt).toContain(`${dir}/plan.json`);
+    expect(planner!.args).toEqual(['--settings', JSON.stringify({ permissions: { allow: [`Edit(/${dir}/**)`, `Write(/${dir}/**)`] } })]);
+
+    // The branch name still follows the title: planning is not a run.
+    e.tasks.update({ taskId: task.id, title: 'Add a dark theme' });
+    expect(e.store.task(task.id)?.branch).toMatch(/-add-a-dark-theme$/);
+    // A second click while the planner lives changes nothing.
+    e.tasks.plan({ taskId: task.id });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(e.spawned).toHaveLength(1);
+  });
+
+  it('reads the plan after every turn and on exit, keeping the last readable one', async () => {
+    const e = engine();
+    const task = await planning(e);
+    const planner = task.planAgentId!;
+    e.report(planner, 'done');
+    await vi.waitFor(() => expect(e.store.task(task.id)?.plan?.status).toBe('missing'));
+
+    e.writePlan('```json\n{"summary":"Toggle in the header","plan":"## Goal\\nDark mode"}\n```');
+    e.report(planner, 'working');
+    e.report(planner, 'done');
+    await vi.waitFor(() => expect(e.store.task(task.id)?.plan).toMatchObject({ status: 'ok', summary: 'Toggle in the header', plan: '## Goal\nDark mode' }));
+
+    e.writePlan('{"summary": "half writ');
+    e.report(planner, 'working');
+    e.report(planner, 'done');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(e.store.task(task.id)?.plan?.plan).toBe('## Goal\nDark mode');
+    // A file cut off at the read limit or not text keeps the previous plan too, and a question (blocked) reads nothing.
+    for (const read of [{ truncated: true }, { encoding: 'base64' }]) {
+      e.writePlan('{"plan":"## Goal\\nSomething else"}', read);
+      e.report(planner, 'working');
+      e.report(planner, 'done');
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(e.store.task(task.id)?.plan?.plan).toBe('## Goal\nDark mode');
+    }
+    e.writePlan('{"plan":"## Goal\\nSomething else"}');
+    e.report(planner, 'blocked');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(e.store.task(task.id)?.plan?.plan).toBe('## Goal\nDark mode');
+
+    e.writePlan('{"plan":"## Goal\\nDark mode, also for emails"}');
+    e.report(planner, 'exited', 0);
+    await vi.waitFor(() => expect(e.store.task(task.id)?.plan?.plan).toBe('## Goal\nDark mode, also for emails'));
+    // Nothing of the task lifecycle moved, and the exited planner stays linked for its transcript.
+    expect(e.store.task(task.id)).toMatchObject({ status: 'backlog', runs: [], planAgentId: planner });
+    expect(e.spawned).toHaveLength(1);
+
+    const applied = e.tasks.applyPlan(task.id);
+    expect(applied.description).toBe('## Goal\nDark mode, also for emails');
+    expect(applied.plan).toBeUndefined();
+    expect(() => e.tasks.applyPlan(task.id)).toThrow(/no plan|keinen Plan/);
+  });
+
+  it('does not offer an applied plan again, and a new session drops the old proposal', async () => {
+    const e = engine();
+    const task = await planning(e);
+    const planner = task.planAgentId!;
+    e.writePlan('{"plan":"## Goal\\nDark mode"}');
+    e.report(planner, 'done');
+    await vi.waitFor(() => expect(e.store.task(task.id)?.plan?.plan).toBe('## Goal\nDark mode'));
+    e.tasks.applyPlan(task.id);
+    // Ending the planning reads the same plan.json again.
+    e.report(planner, 'exited', 0);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(e.store.task(task.id)?.plan).toBeUndefined();
+
+    e.writePlan('{"plan":"## Goal\\nDark mode, also for emails"}');
+    e.report(planner, 'exited', 0);
+    await vi.waitFor(() => expect(e.store.task(task.id)?.plan?.plan).toBe('## Goal\nDark mode, also for emails'));
+    e.tasks.plan({ taskId: task.id });
+    await vi.waitFor(() => expect(e.store.task(task.id)?.planAgentId).not.toBe(planner));
+    expect(e.store.task(task.id)?.plan).toBeUndefined();
+  });
+
+  it('does not restart a planner that is still starting, and a cut-short start leaves no note', async () => {
+    const e = engine();
+    const release = e.hold('spawn');
+    const task = e.tasks.create({ workspaceId: e.ws.id, title: 'Add dark mode' });
+    e.tasks.plan({ taskId: task.id });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    e.tasks.plan({ taskId: task.id });
+    release();
+    await vi.waitFor(() => expect(e.store.task(task.id)?.planAgentId).toBe('ag_1'));
+    expect(e.spawned).toHaveLength(1);
+    expect(e.killed).toEqual([]);
+
+    const closed = engine();
+    const held = closed.hold('spawn');
+    const other = closed.tasks.create({ workspaceId: closed.ws.id, title: 'Add dark mode' });
+    closed.tasks.plan({ taskId: other.id });
+    expect(closed.store.task(other.id)?.noteKey).toBe('note.planStarting');
+    closed.tasks.update({ taskId: other.id, status: 'done' });
+    held();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(closed.spawned).toHaveLength(0);
+    expect(closed.store.task(other.id)).toMatchObject({ status: 'done', noteKey: undefined });
+  });
+
+  it('follows a switched planner', async () => {
+    const e = engine();
+    const task = await planning(e);
+    e.tasks.adoptAgent(task.planAgentId!, { id: 'ag_next', sandboxId: 'sb_1', kind: 'codex', status: 'working' } as Agent);
+    expect(e.store.task(task.id)).toMatchObject({ status: 'backlog', runs: [], planAgentId: 'ag_next' });
+    expect(e.store.task(task.id)?.agentId).toBeUndefined();
+  });
+
+  it('ends the planning when the task is started, moved or deleted', async () => {
+    const started = engine();
+    const a = await planning(started);
+    started.tasks.start(a.id);
+    expect(started.killed).toEqual([a.planAgentId]);
+    await vi.waitFor(() => expect(started.store.task(a.id)?.agentId).toBeDefined());
+    expect(started.status(a.id)).toBe('running');
+    expect(started.store.task(a.id)?.planAgentId).toBeUndefined();
+    expect(started.store.task(a.id)?.runs).toHaveLength(1);
+
+    const queued = engine();
+    const b = await planning(queued);
+    queued.tasks.update({ taskId: b.id, status: 'queued' });
+    expect(queued.killed).toEqual([b.planAgentId]);
+    expect(queued.store.task(b.id)?.planAgentId).toBeUndefined();
+
+    const deleted = engine();
+    const c = await planning(deleted);
+    await deleted.tasks.delete(c.id);
+    expect(deleted.killed).toEqual([c.planAgentId]);
+  });
+
+  it('shares one sandbox with a start that comes while the planner is starting', async () => {
+    const e = engine();
+    const creating = e.hold('create');
+    const task = e.tasks.create({ workspaceId: e.ws.id, title: 'Add dark mode' });
+    e.tasks.plan({ taskId: task.id });
+    // The planner's sandbox is being created when the start comes.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    e.tasks.start(task.id);
+    creating();
+    await vi.waitFor(() => expect(e.store.task(task.id)?.agentId).toBeDefined());
+    expect(e.store.sandboxes()).toHaveLength(1);
+    expect(e.status(task.id)).toBe('running');
+    expect(e.store.task(task.id)?.planAgentId).toBeUndefined();
+
+    // The planner was already spawned when the start came: it is stopped instead of planning a running task.
+    const late = engine();
+    const release = late.hold('spawn');
+    const other = late.tasks.create({ workspaceId: late.ws.id, title: 'Add dark mode' });
+    late.tasks.plan({ taskId: other.id });
+    // Let the planner's start reach the (held) spawn.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    late.tasks.start(other.id);
+    release();
+    await vi.waitFor(() => expect(late.store.task(other.id)?.agentId).toBe('ag_2'));
+    expect(late.killed).toEqual(['ag_1']);
+    expect(late.store.sandboxes()).toHaveLength(1);
+    expect(late.store.task(other.id)?.planAgentId).toBeUndefined();
+  });
+
+  it('plans only backlog tasks and only with agents that can talk', async () => {
+    const e = engine();
+    // The first stage of the task's workflow plans.
+    e.settings.update({ workflows: { build: { label: 'Build', stages: [{ name: 'Build', agentKind: 'codex', prompt: '{{task}}', approval: false }] } } });
+    const coded = e.tasks.create({ workspaceId: e.ws.id, title: 'Add dark mode', workflowId: 'build' });
+    e.tasks.plan({ taskId: coded.id });
+    await vi.waitFor(() => expect(e.spawned.at(-1)).toMatchObject({ kind: 'codex' }));
+    const task = await running(e);
+    expect(() => e.tasks.plan({ taskId: task.id })).toThrow(/backlog/i);
+    const other = e.tasks.create({ workspaceId: e.ws.id, title: 'Add dark mode' });
+    expect(() => e.tasks.plan({ taskId: other.id, agentKind: 'shell' })).toThrow(/shell/);
+    expect(() => e.tasks.plan({ taskId: other.id, agentKind: 'nope' })).toThrow(/nope/);
+    // A removed workflow falls back to the workspace's default agent type.
+    e.settings.update({ workflows: { build: { label: 'Build', stages: [{ name: 'Build', agentKind: 'codex', prompt: '{{task}}', approval: false }] } } });
+    const flow = e.tasks.create({ workspaceId: e.ws.id, title: 'Add dark mode', workflowId: 'build' });
+    e.settings.update({ workflows: {} });
+    e.tasks.plan({ taskId: flow.id });
+    await vi.waitFor(() => expect(e.spawned.at(-1)).toMatchObject({ kind: 'claude-code', env: { COCOON_PLAN_DIR: `/workspace/.cocoon/plan/${flow.id}` } }));
   });
 });

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { cronError, isValidTimeZone, nextCronRun, nextCronRuns, parseCron } from './cron.ts';
-import { parseReport, Schedule } from './schedules.ts';
+import { parsePlan, parseReport, planInstructions, Schedule } from './schedules.ts';
 
 const iso = (d: Date | undefined) => d?.toISOString();
 
@@ -97,5 +97,12 @@ describe('schedules', () => {
     expect(parseReport('```json\n{"status":"action_needed","summary":"2 tests fail"}\n```').status).toBe('action_needed');
     expect(parseReport('').status).toBe('missing');
     expect(parseReport('{"status":"great"}').status).toBe('missing');
+  });
+
+  it('reads the plan of a planning agent', () => {
+    expect(parsePlan('```json\n{"summary":" Toggle ","plan":"## Goal\\nDark mode"}\n```', 'T')).toEqual({ status: 'ok', summary: 'Toggle', plan: '## Goal\nDark mode', at: 'T' });
+    expect(parsePlan(JSON.stringify({ summary: 'x'.repeat(5000), plan: 'y'.repeat(60_000) }))).toMatchObject({ summary: 'x'.repeat(4000), plan: 'y'.repeat(50_000) });
+    for (const raw of ['', 'null', '{"summary":"no plan yet"}', '{"plan":42}', '{"plan":"half writ']) expect(parsePlan(raw, 'T'), raw).toEqual({ status: 'missing', at: 'T' });
+    expect(planInstructions('/workspace/.cocoon/plan/ts_1')).toContain('/workspace/.cocoon/plan/ts_1/plan.json');
   });
 });

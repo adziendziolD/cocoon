@@ -367,6 +367,13 @@ tasks.command('approve <taskId>').action(async (taskId) => print(await client().
 tasks.command('reject <taskId> <feedback>').action(async (taskId, feedback) => print(await client().call('task.reject', { taskId, feedback })));
 tasks.command('finished <taskId>').description('move a failed task whose agent did finish to review').action(async (taskId) => print(await client().call('task.mark_finished', { taskId })));
 tasks.command('stop <taskId>').action(async (taskId) => print(await client().call('task.stop', { taskId })));
+tasks
+  .command('plan <taskId>')
+  .description('plan a backlog task with an agent (talk to it with `agent send <planAgentId>`)')
+  .option('--agent <kind>', "agent type (default: the task's)")
+  .option('--model <model>', "model (default: the task's)")
+  .action(async (taskId, o) => print(await client().call('task.plan', { taskId, agentKind: o.agent, model: o.model })));
+tasks.command('apply-plan <taskId>').description("make the planning agent's plan the task description").action(async (taskId) => print(await client().call('task.apply_plan', { taskId })));
 tasks.command('rm <taskId>').action(async (taskId) => print(await client().call('task.delete', { taskId })));
 
 const schedules = program.command('schedule').description('scheduled agents: recurring tasks such as running all checks or updating dependencies');

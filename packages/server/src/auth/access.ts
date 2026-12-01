@@ -126,6 +126,8 @@ export const METHOD_ACCESS: Record<MethodName, Access> = {
   'task.reject': 'member',
   'task.mark_finished': 'member',
   'task.stop': 'member',
+  'task.plan': 'member',
+  'task.apply_plan': 'member',
   'github.issues': 'member',
   'github.import_issues': 'member',
   'schedule.list': 'member',

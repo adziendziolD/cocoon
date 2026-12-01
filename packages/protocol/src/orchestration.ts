@@ -37,6 +37,22 @@ Show all changes with \`git diff cocoon-baseline\` (with several repositories, r
 
 Check correctness, edge cases, tests, security and readability. Run the tests if there are any. Fix small problems directly, but do not rewrite the solution. Do not ask questions – decide yourself.`;
 
+/** What the planning agent of a backlog task is told (task.plan; {{…}} placeholders like in workflow prompts). */
+export const DEFAULT_PLAN_PROMPT = `You plan task {{task.key}} together with the user before an agent implements it. This is a conversation: the user reads what you write and answers you.
+
+Task:
+{{task}}
+
+Read the project first (README, the code and the tests the task touches). Then discuss the task with the user: ask about everything that is unclear or could be done in several ways, a few questions at a time, and wait for the answers. Suggest what you would do and why.
+
+Work out a concrete plan that an agent can implement without this conversation:
+- Goal
+- Acceptance criteria (a checklist)
+- Implementation steps (with the files to change)
+- Risks and open questions
+
+The plan replaces the task description when the user applies it, so keep every requirement of the original task in it.`;
+
 /** A workspace groups sandboxes, agents and tasks (e.g. one per project or customer). */
 export const Workspace = z.object({
   id: z.string(),
@@ -144,6 +160,17 @@ export const TaskReport = z.object({
 });
 export type TaskReport = z.infer<typeof TaskReport>;
 
+/** Plan file of a backlog task's planning agent (see planInstructions). */
+export const TaskPlan = z.object({
+  /** ok: a readable plan; missing: no readable plan file (yet). */
+  status: z.enum(['ok', 'missing']),
+  summary: z.string().optional(),
+  /** The plan (Markdown); task.apply_plan makes it the task description. */
+  plan: z.string().optional(),
+  at: z.string(),
+});
+export type TaskPlan = z.infer<typeof TaskPlan>;
+
 /** Image types a task can carry (what the agent CLIs can look at). */
 export const ATTACHMENT_TYPES = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' } as const;
 export const AttachmentType = z.enum(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
@@ -215,6 +242,10 @@ export const Task = z.object({
   scheduleId: z.string().optional(),
   /** Report the agent of a scheduled run left behind. */
   report: TaskReport.optional(),
+  /** Agent planning the backlog task with you (task.plan). Not a run: the task does not follow it. */
+  planAgentId: z.string().optional(),
+  /** Latest plan of that agent, a proposal until task.apply_plan makes it the description. */
+  plan: TaskPlan.optional(),
   /** Human-readable progress or error note (rendered in the client's language). */
   note: z.string().optional(),
   /** Message key + parameters behind `note`. */

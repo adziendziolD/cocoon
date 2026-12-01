@@ -205,6 +205,25 @@ export const de = {
   'taskDrawer.agentPage': 'Agentenseite',
   'taskDrawer.agentGone': 'Der Agent existiert nicht mehr.',
 
+  // ── planning a backlog task with an agent ──────────────────────────────────
+  'taskPlan.start': 'Mit Agent planen',
+  'taskPlan.startHint': 'Ein Agent bespricht die Aufgabe mit dir und schreibt einen Plan. Die Aufgabe bleibt im Backlog.',
+  'taskPlan.dialogText':
+    'Der Agent liest das Projekt in der Sandbox der Aufgabe, stellt dir Fragen und schreibt einen Plan. Er soll keinen Code ändern, und die Aufgabe bleibt im Backlog. Starten, In die Warteschlange oder Löschen beendet die Planung.',
+  'taskPlan.go': 'Planung starten',
+  'taskPlan.shellAgent': 'Dieser Agent-Typ führt nur Befehle aus und kann nicht planen.',
+  'taskPlan.started': 'Planungsagent startet',
+  'taskPlan.startFailed': 'Planung konnte nicht gestartet werden',
+  'taskPlan.title': 'Planung',
+  'taskPlan.end': 'Planung beenden',
+  'taskPlan.endFailed': 'Planung konnte nicht beendet werden',
+  'taskPlan.proposal': 'Planvorschlag',
+  'taskPlan.apply': 'Übernehmen',
+  'taskPlan.applyHint': 'Ersetzt die Beschreibung der Aufgabe durch diesen Plan',
+  'taskPlan.applied': 'Plan als Beschreibung übernommen',
+  'taskPlan.applyFailed': 'Plan konnte nicht übernommen werden',
+  'taskPlan.noProposal': 'Kein offener Planvorschlag. Der Agent legt ihn hier ab, sobald er einen Plan hat, und aktualisiert ihn nach jeder Antwort.',
+
   // ── workspace form ─────────────────────────────────────────────────────────
   'workspaceForm.createIntro':
     'Ein Workspace bündelt Sandboxes, Agenten und Aufgaben – z. B. eins pro Projekt oder Kunde. Die Einstellungen hier gelten für neue Aufgaben.',
@@ -578,6 +597,24 @@ export const en: Messages<typeof de> = {
   'taskDrawer.terminal': "Agent's terminal",
   'taskDrawer.agentPage': 'Agent page',
   'taskDrawer.agentGone': 'The agent no longer exists.',
+
+  'taskPlan.start': 'Plan with agent',
+  'taskPlan.startHint': 'An agent discusses the task with you and writes a plan. The task stays in the backlog.',
+  'taskPlan.dialogText':
+    "The agent reads the project in the task's sandbox, asks you questions and writes a plan. It is told not to change code, and the task stays in the backlog. Starting, queueing or deleting the task ends the planning.",
+  'taskPlan.go': 'Start planning',
+  'taskPlan.shellAgent': 'This agent type only runs commands and cannot plan.',
+  'taskPlan.started': 'Planning agent is starting',
+  'taskPlan.startFailed': 'Could not start planning',
+  'taskPlan.title': 'Planning',
+  'taskPlan.end': 'End planning',
+  'taskPlan.endFailed': 'Could not end the planning',
+  'taskPlan.proposal': 'Proposed plan',
+  'taskPlan.apply': 'Apply',
+  'taskPlan.applyHint': "Replaces the task's description with this plan",
+  'taskPlan.applied': 'Plan applied as the description',
+  'taskPlan.applyFailed': 'Could not apply the plan',
+  'taskPlan.noProposal': 'No open plan proposal. The agent puts it here as soon as it has a plan, and updates it after every answer.',
 
   'workspaceForm.createIntro':
     'A workspace groups sandboxes, agents and tasks – e.g. one per project or customer. The settings here apply to new tasks.',

@@ -35,6 +35,7 @@ export function useCockpitData(scope: WorkspaceScope, workspace: Workspace | und
     for (const task of tasks.data ?? []) {
       for (const r of task.runs) taskByAgent.set(r.agentId, task);
       if (task.agentId) taskByAgent.set(task.agentId, task);
+      if (task.planAgentId) taskByAgent.set(task.planAgentId, task);
     }
     const liveAgents = ags
       .filter((a) => a.status !== 'exited')
