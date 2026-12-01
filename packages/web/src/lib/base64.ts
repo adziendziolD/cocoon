@@ -22,3 +22,6 @@ export function downloadText(filename: string, text: string, mime = 'text/plain'
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
+
+/** Text of base64-encoded UTF-8 (broken sequences become U+FFFD). */
+export const base64ToText = (base64: string) => new TextDecoder().decode(Uint8Array.from(atob(base64), (c) => c.charCodeAt(0)));

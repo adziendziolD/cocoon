@@ -373,7 +373,7 @@ tasks
   .option('--agent <kind>', "agent type (default: the task's)")
   .option('--model <model>', "model (default: the task's)")
   .action(async (taskId, o) => print(await client().call('task.plan', { taskId, agentKind: o.agent, model: o.model })));
-tasks.command('apply-plan <taskId>').description("make the planning agent's plan the task description").action(async (taskId) => print(await client().call('task.apply_plan', { taskId })));
+tasks.command('apply-plan <taskId>').description("make the planning agent's plan the task description and attach its designs").action(async (taskId) => print(await client().call('task.apply_plan', { taskId })));
 tasks.command('rm <taskId>').action(async (taskId) => print(await client().call('task.delete', { taskId })));
 
 const schedules = program.command('schedule').description('scheduled agents: recurring tasks such as running all checks or updating dependencies');

@@ -730,7 +730,7 @@ export const methods = {
   },
   'task.add_attachment': {
     description:
-      'Attaches an image (PNG, JPEG, GIF or WebP, base64, at most 10 MB, 10 per task) to a task. The type is read from the content. Agents started for the task afterwards find it in the sandbox and get its path in their prompt.',
+      'Attaches a file to a task: an image (PNG, JPEG, GIF, WebP or SVG), a UI mockup (.html) or a technical design (.md); base64, at most 10 MB, 20 per task. Raster images are recognized by their content, SVG, HTML and Markdown by the name (UTF-8 text only). Agents started for the task afterwards find it in the sandbox and get its path in their prompt.',
     mcp: true,
     params: TaskRef.extend({
       name: z.string().trim().min(1).max(200),
@@ -740,13 +740,13 @@ export const methods = {
     result: Task,
   },
   'task.remove_attachment': {
-    description: 'Removes an image from a task.',
+    description: 'Removes a file from a task.',
     mcp: true,
     params: TaskRef.extend({ attachmentId: z.string() }),
     result: Task,
   },
   'task.attachment': {
-    description: 'Reads an image attached to a task (base64).',
+    description: 'Reads a file attached to a task (base64).',
     params: TaskRef.extend({ attachmentId: z.string() }),
     result: TaskAttachment.extend({ content: z.string() }),
   },
@@ -789,7 +789,12 @@ export const methods = {
     }),
     result: Task,
   },
-  'task.apply_plan': { description: 'Makes the plan of the planning agent (task.plan) the task description.', params: TaskRef, result: Task },
+  'task.apply_plan': {
+    description:
+      "Makes the plan of the planning agent (task.plan) the task description and attaches its design files (mockups, images, design.md); they replace the ones of an earlier apply with the same name, never the user's.",
+    params: TaskRef,
+    result: Task,
+  },
 
   // ── scheduled agents ──────────────────────────────────────────────────────
   'schedule.list': {

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { GITHUB_TOKEN_NAME, NetworkMode, RepoSource } from './models.ts';
+import { GITHUB_TOKEN_NAME, NetworkMode, RepoSource, type FileEntry } from './models.ts';
 
 /** Short workspace key for task handles and branch names, e.g. "FD" → task FD-12, branch FD-12-add-apple-pay. */
 export const WORKSPACE_KEY = /^[A-Z][A-Z0-9]{1,5}$/;
@@ -171,15 +171,33 @@ export const TaskPlan = z.object({
 });
 export type TaskPlan = z.infer<typeof TaskPlan>;
 
-/** Image types a task can carry (what the agent CLIs can look at). */
-export const ATTACHMENT_TYPES = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' } as const;
-export const AttachmentType = z.enum(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
+/** File types a task can carry (what the agent CLIs can read): images, UI mockups (HTML) and technical designs (Markdown). */
+export const ATTACHMENT_TYPES = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/gif': 'gif',
+  'image/webp': 'webp',
+  'image/svg+xml': 'svg',
+  'text/html': 'html',
+  'text/markdown': 'md',
+} as const;
+export const AttachmentType = z.enum(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/svg+xml', 'text/html', 'text/markdown']);
 export type AttachmentType = z.infer<typeof AttachmentType>;
-/** Per image and per task. */
+/** Per file and per task. */
 export const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
-export const MAX_ATTACHMENTS = 10;
+export const MAX_ATTACHMENTS = 20;
 
-/** An image attached to a task (screenshot, mockup, …). The file itself is kept by the server and copied into the sandbox when an agent starts. */
+const TYPES_BY_EXTENSION = new Map<string, AttachmentType>([
+  ...Object.entries(ATTACHMENT_TYPES).map(([type, ext]) => [ext, type as AttachmentType] as const),
+  ['jpeg', 'image/jpeg'],
+  ['htm', 'text/html'],
+]);
+/** The type a file name stands for; the server checks the content (raster images by their bytes, text must be UTF-8). */
+export const attachmentTypeOf = (name: string): AttachmentType | undefined => TYPES_BY_EXTENSION.get(/\.(\w+)$/.exec(name)?.[1]?.toLowerCase() ?? '');
+/** A design in the planning folder that task.apply_plan takes (the UI shows the same ones): a file of a known type, at most 10 MB. */
+export const isDesignFile = (e: FileEntry): boolean => e.type === 'file' && e.size <= MAX_ATTACHMENT_BYTES && !!attachmentTypeOf(e.name);
+
+/** A file attached to a task (screenshot, mockup, design, …). The file itself is kept by the server and copied into the sandbox when an agent starts. */
 export const TaskAttachment = z.object({
   id: z.string(),
   /** File name the agent sees (made unique within the task). */
@@ -187,6 +205,8 @@ export const TaskAttachment = z.object({
   type: AttachmentType,
   size: z.number().int().min(0),
   createdAt: z.string(),
+  /** Taken over from the planning agent's folder (task.apply_plan); the next apply replaces it by name, user uploads never. */
+  fromPlan: z.boolean().optional(),
 });
 export type TaskAttachment = z.infer<typeof TaskAttachment>;
 
@@ -201,7 +221,7 @@ export const Task = z.object({
   branch: z.string().optional(),
   title: z.string().min(1).max(200),
   description: z.string().default(''),
-  /** Images that go to the agent with the task. */
+  /** Files (images, mockups, designs) that go to the agent with the task. */
   attachments: z.array(TaskAttachment).default([]),
   status: TaskStatus,
   priority: TaskPriority.default('normal'),

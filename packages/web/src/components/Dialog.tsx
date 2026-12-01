@@ -6,7 +6,7 @@ import { cn } from '../lib/cn';
 import { Button } from './Button';
 import { Input } from './Field';
 
-const SIZES = { sm: 'max-w-md', md: 'max-w-lg', lg: 'max-w-2xl', xl: 'max-w-4xl' };
+const SIZES = { sm: 'max-w-md', md: 'max-w-lg', lg: 'max-w-2xl', xl: 'max-w-4xl', full: 'max-w-[min(1600px,96vw)]' };
 
 export interface DialogProps {
   open: boolean;

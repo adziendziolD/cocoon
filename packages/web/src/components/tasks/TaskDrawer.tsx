@@ -70,7 +70,7 @@ export function TaskDrawer() {
     <div className="fixed inset-0 z-40 flex justify-end">
       <div className="absolute inset-0 bg-black/30" onClick={() => openTask(null)} />
       <aside
-        className="animate-in relative flex h-full w-full max-w-[min(820px,100vw)] flex-col border-l border-line bg-canvas shadow-2xl"
+        className="animate-in relative flex h-full w-full max-w-[min(820px,100vw)] flex-col border-l border-line bg-canvas shadow-2xl has-[[data-planning]]:max-w-[min(1600px,100vw)]"
         aria-label={t('taskDrawer.label')}
       >
         <TaskDrawerContent taskId={taskId} onClose={() => openTask(null)} />
@@ -258,7 +258,8 @@ function TaskDetail({ task, allTasks, onClose }: { task: Task; allTasks: Task[];
 
         {task.note && s !== 'failed' && <p className="text-sm text-fg-muted italic">{task.note}</p>}
 
-        {task.planAgentId && <PlanningSection task={task} sandboxStatus={sandbox?.status} onNavigate={onClose} />}
+        {/* Keyed: another task's tabs and file list must not carry over when a link opens it in this drawer. */}
+        {task.planAgentId && <PlanningSection key={task.id} task={task} sandboxStatus={sandbox?.status} onNavigate={onClose} />}
 
         {task.report && (
           <Section title={t('schedule.reportTitle')} action={<ReportBadge report={task.report} />}>

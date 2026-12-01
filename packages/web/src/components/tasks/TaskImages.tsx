@@ -1,13 +1,14 @@
 import { useRef, useState, type ClipboardEvent, type DragEvent, type RefObject } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { queryOptions, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ATTACHMENT_TYPES, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS, type AttachmentType, type Task, type TaskAttachment } from '@cocoon/protocol';
-import { ImageOff, ImagePlus, X } from 'lucide-react';
+import { FileCode, FileText, ImageOff, ImagePlus, X } from 'lucide-react';
 import { ApiError, rpc } from '../../api/rpc';
 import { useT } from '../../i18n';
 import { cn } from '../../lib/cn';
 import { Button } from '../Button';
 import { Dialog } from '../Dialog';
 import { useToast } from '../Toast';
+import { FileView, viewFile, type ViewFile } from './DesignFrame';
 
 /** An image in the task dialog: already stored with the task, or picked and not uploaded yet. */
 export type DraftImage =
@@ -17,8 +18,9 @@ export type DraftImage =
 /** Changes the images of the draft, from what they are at that moment (several files can be read at once). */
 export type SetImages = (update: (images: DraftImage[]) => DraftImage[]) => void;
 
-const ACCEPT = Object.keys(ATTACHMENT_TYPES).join(',');
-const isImageType = (type: string): type is AttachmentType => type in ATTACHMENT_TYPES;
+// The picker takes images; mockups and designs come from the planning agent (or task.add_attachment).
+const isImageType = (type: string): type is AttachmentType => type.startsWith('image/') && type in ATTACHMENT_TYPES;
+const ACCEPT = Object.keys(ATTACHMENT_TYPES).filter(isImageType).join(',');
 let nextKey = 1;
 
 export const storedImages = (task?: Task): DraftImage[] => (task?.attachments ?? []).map((attachment) => ({ kind: 'stored', key: attachment.id, attachment }));
@@ -55,26 +57,33 @@ function readDataUrl(file: File): Promise<string> {
   });
 }
 
-/** Base64 of a stored image as a data URL (loaded once per image). */
-function useImageUrl(taskId: string | undefined, attachment: TaskAttachment | undefined) {
-  return useQuery({
-    queryKey: ['task.attachment', taskId, attachment?.id],
+/** A stored file, ready to view (loaded once per file). */
+const attachmentFile = (taskId: string, attachment: TaskAttachment) =>
+  queryOptions({
+    queryKey: ['task.attachment', taskId, attachment.id],
     queryFn: async () => {
-      const file = await rpc('task.attachment', { taskId: taskId!, attachmentId: attachment!.id });
-      return `data:${file.type};base64,${file.content}`;
+      const file = await rpc('task.attachment', { taskId, attachmentId: attachment.id });
+      return viewFile(attachment.name, file.type, file.content, 'base64');
     },
-    enabled: !!taskId && !!attachment,
     staleTime: Infinity,
   });
-}
 
-function Thumbnail({ src, failed, name, onOpen, onRemove }: { src?: string; failed?: boolean; name: string; onOpen?: () => void; onRemove?: () => void }) {
+/** An image (`src`, once loaded), or an icon for a mockup or Markdown file (`type`). */
+function Thumbnail({ src, type, failed, name, onOpen, onRemove }: { src?: string; type?: AttachmentType; failed?: boolean; name: string; onOpen?: () => void; onRemove?: () => void }) {
   const t = useT();
+  const icon = type && !type.startsWith('image/');
   return (
     <div className="group relative size-20 shrink-0 overflow-hidden rounded-lg border border-line bg-surface-2" title={name}>
-      {src ? (
+      {src || icon ? (
         <button type="button" onClick={onOpen} className="block size-full cursor-zoom-in" aria-label={t('taskImages.open', { name })}>
-          <img src={src} alt={name} className="size-full object-cover" />
+          {icon ? (
+            <span className="flex size-full flex-col items-center justify-center gap-1 px-1 text-fg-muted">
+              {type === 'text/html' ? <FileCode className="size-6" /> : <FileText className="size-6" />}
+              <span className="w-full truncate text-center text-[10px]">{name}</span>
+            </span>
+          ) : (
+            <img src={src} alt={name} className="size-full object-cover" />
+          )}
         </button>
       ) : failed ? (
         <div className="flex size-full items-center justify-center text-fg-subtle" role="img" aria-label={t('taskImages.failed', { name })}>
@@ -97,16 +106,30 @@ function Thumbnail({ src, failed, name, onOpen, onRemove }: { src?: string; fail
   );
 }
 
-function StoredThumbnail({ taskId, attachment, onOpen, onRemove }: { taskId: string; attachment: TaskAttachment; onOpen: (src: string, name: string) => void; onRemove?: () => void }) {
-  const url = useImageUrl(taskId, attachment);
-  return <Thumbnail src={url.data} failed={url.isError} name={attachment.name} onOpen={() => url.data && onOpen(url.data, attachment.name)} onRemove={onRemove} />;
+function StoredThumbnail({ taskId, attachment, onOpen, onRemove }: { taskId: string; attachment: TaskAttachment; onOpen: (file: ViewFile) => void; onRemove?: () => void }) {
+  const t = useT();
+  const toast = useToast();
+  const client = useQueryClient();
+  // Mockups and designs show an icon: their content (up to 10 MB) is loaded only to view them.
+  const file = useQuery({ ...attachmentFile(taskId, attachment), enabled: attachment.type.startsWith('image/') });
+  const open = () => client.fetchQuery(attachmentFile(taskId, attachment)).then(onOpen, () => toast.error(t('taskImages.failed', { name: attachment.name })));
+  return (
+    <Thumbnail
+      src={file.data?.kind === 'image' ? file.data.url : undefined}
+      type={attachment.type}
+      failed={file.isError}
+      name={attachment.name}
+      onOpen={() => void open()}
+      onRemove={onRemove}
+    />
+  );
 }
 
-/** Full-size view of an image. */
-function ImageViewer({ image, onClose }: { image: { src: string; name: string } | null; onClose: () => void }) {
+/** Large view of a file: an image, a mockup or a Markdown design. */
+export function AttachmentViewer({ file, onClose }: { file: ViewFile | null; onClose: () => void }) {
   return (
-    <Dialog open={!!image} onClose={onClose} size="xl" title={image?.name ?? ''}>
-      {image && <img src={image.src} alt={image.name} className="mx-auto max-h-[70vh] max-w-full rounded-lg object-contain" />}
+    <Dialog open={!!file} onClose={onClose} size="full" title={file?.name ?? ''}>
+      {file && <FileView file={file} className="h-[80vh]" />}
     </Dialog>
   );
 }
@@ -174,7 +197,7 @@ export function ImageField({ taskId, images, setImages, add }: { taskId?: string
   const t = useT();
   const input = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
-  const [viewing, setViewing] = useState<{ src: string; name: string } | null>(null);
+  const [viewing, setViewing] = useState<ViewFile | null>(null);
 
   const onDrop = (e: DragEvent) => {
     e.preventDefault();
@@ -197,9 +220,9 @@ export function ImageField({ taskId, images, setImages, add }: { taskId?: string
         {images.map((image) => {
           const remove = () => setImages((current) => current.filter((i) => i.key !== image.key));
           return image.kind === 'stored' && taskId ? (
-            <StoredThumbnail key={image.key} taskId={taskId} attachment={image.attachment} onOpen={(src, name) => setViewing({ src, name })} onRemove={remove} />
+            <StoredThumbnail key={image.key} taskId={taskId} attachment={image.attachment} onOpen={setViewing} onRemove={remove} />
           ) : image.kind === 'new' ? (
-            <Thumbnail key={image.key} name={image.name} src={image.url} onOpen={() => setViewing({ src: image.url, name: image.name })} onRemove={remove} />
+            <Thumbnail key={image.key} name={image.name} src={image.url} onOpen={() => setViewing({ name: image.name, kind: 'image', url: image.url })} onRemove={remove} />
           ) : null;
         })}
         {images.length < MAX_ATTACHMENTS && (
@@ -220,21 +243,21 @@ export function ImageField({ taskId, images, setImages, add }: { taskId?: string
           e.target.value = '';
         }}
       />
-      <ImageViewer image={viewing} onClose={() => setViewing(null)} />
+      <AttachmentViewer file={viewing} onClose={() => setViewing(null)} />
     </div>
   );
 }
 
-/** The task's images in the task drawer (read only). */
+/** The task's files in the task drawer (read only). */
 export function TaskImageGallery({ task }: { task: Task }) {
-  const [viewing, setViewing] = useState<{ src: string; name: string } | null>(null);
+  const [viewing, setViewing] = useState<ViewFile | null>(null);
   if (!task.attachments?.length) return null;
   return (
     <div className="mt-3 flex flex-wrap gap-2">
       {task.attachments.map((attachment) => (
-        <StoredThumbnail key={attachment.id} taskId={task.id} attachment={attachment} onOpen={(src, name) => setViewing({ src, name })} />
+        <StoredThumbnail key={attachment.id} taskId={task.id} attachment={attachment} onOpen={setViewing} />
       ))}
-      <ImageViewer image={viewing} onClose={() => setViewing(null)} />
+      <AttachmentViewer file={viewing} onClose={() => setViewing(null)} />
     </div>
   );
 }

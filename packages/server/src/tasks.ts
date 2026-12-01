@@ -1,6 +1,7 @@
+import { isUtf8 } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { GIT_CREDENTIAL_HELPER_SCRIPT } from './sandbox/git-auth.ts';
-import { ATTACHMENT_TYPES, DEFAULT_PLAN_PROMPT, DEFAULT_REVIEW_PROMPT, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS, localize, parsePlan, parseReport, planInstructions, profileAdapter, reportInstructions, type Agent, type Language, type MethodParams, type ReviewResult, type Settings, type StageLoop, type Task, type TaskAttachment, type TaskStatus, type WorkflowStage, type Workspace } from '@cocoon/protocol';
+import { ATTACHMENT_TYPES, attachmentTypeOf, DEFAULT_PLAN_PROMPT, DEFAULT_REVIEW_PROMPT, isDesignFile, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS, localize, parsePlan, parseReport, planInstructions, profileAdapter, reportInstructions, type Agent, type AttachmentType, type Language, type MethodParams, type ReviewResult, type Settings, type StageLoop, type Task, type TaskAttachment, type TaskStatus, type WorkflowStage, type Workspace } from '@cocoon/protocol';
 import type { AgentManager } from './agents/manager.ts';
 import { CocoonError, notFound } from './errors.ts';
 import type { EventBus } from './events.ts';
@@ -171,15 +172,15 @@ export class TaskService {
     return localizeTask(task, currentLanguage());
   }
 
-  /** Attaches an image; agents started afterwards get it (see renderPrompt). */
+  /** Attaches a file (image, mockup, design); agents started afterwards get it (see renderPrompt). */
   addAttachment({ taskId, name, content }: MethodParams<'task.add_attachment'>): Task {
     const task = this.stored(taskId);
     const attachments = task.attachments ?? [];
     if (attachments.length >= MAX_ATTACHMENTS) throw new CocoonError('bad_request', t('error.attachmentTooMany', { max: MAX_ATTACHMENTS }));
     const bytes = Buffer.from(content, 'base64');
     if (bytes.length > MAX_ATTACHMENT_BYTES) throw new CocoonError('bad_request', t('error.attachmentTooLarge', { mb: MAX_ATTACHMENT_BYTES / 1024 / 1024 }));
-    // The type comes from the content: a file name (and with it the type a browser reports) can be wrong.
-    const type = detectImageType(bytes);
+    // Raster images by their content: a file name (and with it the type a browser reports) can be wrong.
+    const type = detectAttachmentType(bytes, name);
     if (!type) throw new CocoonError('bad_request', t('error.attachmentNotImage'));
     const attachment: TaskAttachment = {
       id: newId('at'),
@@ -731,14 +732,70 @@ export class TaskService {
     return localizeTask(task, currentLanguage());
   }
 
-  /** Makes the plan of the planning agent the task description. */
-  applyPlan(taskId: string): Task {
+  /**
+   * Makes the plan of the planning agent the task description and attaches its design files. They replace the files of an
+   * earlier apply with the same name; user uploads are never replaced (a design gets another name instead).
+   */
+  async applyPlan(taskId: string): Promise<Task> {
+    // Only in the backlog: a started task's agent already has the old description and files (task.plan stays when it starts).
+    const planOf = (task: Task): string => {
+      if (task.status !== 'backlog') throw new CocoonError('conflict', t('error.taskNotBacklog', { title: task.title }));
+      if (!task.plan?.plan) throw new CocoonError('bad_request', t('error.taskNoPlan', { title: task.title }));
+      return task.plan.plan;
+    };
+    const before = this.record(taskId);
+    planOf(before);
+    const files = await this.planFiles(before);
+    // Checked again: the task may have been started, or its plan or attachments changed, while the files were read.
     const task = this.record(taskId);
-    if (!task.plan?.plan) throw new CocoonError('bad_request', t('error.taskNoPlan', { title: task.title }));
-    task.description = task.plan.plan;
+    const plan = planOf(task);
+    const attachments = task.attachments ?? [];
+    const taken = attachments.filter((a) => !a.fromPlan).map((a) => a.name);
+    const createdAt = new Date().toISOString();
+    const designs = files.map(({ name, type, bytes }) => {
+      const attachment: TaskAttachment = { id: newId('at'), name: attachmentName(name, type, taken), type, size: bytes.length, createdAt, fromPlan: true };
+      taken.push(attachment.name);
+      return { attachment, bytes };
+    });
+    // shortcut: matched by the final name, so a design once renamed around a user upload (screen-2.png) stays when it later gets its own name; match the source name if that bites.
+    const replaced = attachments.filter((a) => a.fromPlan && designs.some((d) => d.attachment.name === a.name));
+    const next = [...attachments.filter((a) => !replaced.includes(a)), ...designs.map((d) => d.attachment)];
+    if (next.length > MAX_ATTACHMENTS) throw new CocoonError('bad_request', t('error.attachmentTooMany', { max: MAX_ATTACHMENTS }));
+    for (const { attachment, bytes } of designs) this.store.putAttachment(task.id, attachment.id, bytes);
+    task.attachments = next;
+    task.description = plan;
     delete task.plan;
     this.save(task);
+    // Saved first, like removeAttachment: a failure leaves an unused file behind, never an attachment without its file.
+    for (const attachment of replaced) this.store.deleteAttachment(task.id, attachment.id);
     return localizeTask(task, currentLanguage());
+  }
+
+  /** The design files in the planning folder (isDesignFile, in the order files.list gives, like the UI); unreadable ones are left out. */
+  private async planFiles(task: Task): Promise<{ name: string; type: AttachmentType; bytes: Buffer }[]> {
+    const sandbox = task.sandboxId ? this.store.sandbox(task.sandboxId) : undefined;
+    // Without its sandbox only the plan text is left.
+    if (!sandbox) return [];
+    if (sandbox.status === 'stopped') await this.sandboxes.start(sandbox.id);
+    const dir = planDir(sandbox.workdir ?? '/workspace', task.id);
+    const listing = await this.files.list(sandbox.id, dir).catch(async (err: unknown) => {
+      // A missing folder holds no designs. Any other failure (sandbox broken or starting) refuses the apply: designs are never dropped silently.
+      if (await this.sandboxes.sh(sandbox.id, '[ ! -e "$P" ]', { P: dir }).then(() => true, () => false)) return { entries: [] };
+      throw err;
+    });
+    // Filtered before the limit, so stray or oversized files do not push designs out.
+    const names = listing.entries.filter(isDesignFile).map((e) => e.name);
+    if (names.length > MAX_ATTACHMENTS) throw new CocoonError('bad_request', t('error.attachmentTooMany', { max: MAX_ATTACHMENTS }));
+    const files: { name: string; type: AttachmentType; bytes: Buffer }[] = [];
+    for (const name of names) {
+      // Read through sandboxes.sh as the agent's user: a symlink or a spoofed listing reaches nothing the agent cannot read anyway.
+      const file = await this.files.read(sandbox.id, `${dir}/${name}`, MAX_ATTACHMENT_BYTES).catch(() => undefined);
+      if (!file || file.truncated) continue;
+      const bytes = Buffer.from(file.content, file.encoding);
+      const type = detectAttachmentType(bytes, name);
+      if (type) files.push({ name, type, bytes });
+    }
+    return files;
   }
 
   /** The planning agent finished a turn or exited: take over its plan file. An unreadable file keeps the previous plan. */
@@ -1395,6 +1452,15 @@ export function detectImageType(bytes: Buffer): keyof typeof ATTACHMENT_TYPES | 
   return undefined;
 }
 
+/** SVG, HTML and Markdown come as text; the name says which. */
+const TEXT_TYPES = new Set<AttachmentType>(['image/svg+xml', 'text/html', 'text/markdown']);
+
+/** Raster images by their first bytes (whatever the name says), SVG, HTML and Markdown by the name if the content is UTF-8. */
+export function detectAttachmentType(bytes: Buffer, name: string): AttachmentType | undefined {
+  const named = attachmentTypeOf(name);
+  return detectImageType(bytes) ?? (named && TEXT_TYPES.has(named) && isUtf8(bytes) ? named : undefined);
+}
+
 /** Safe, unique file name with the extension of the type, e.g. "Bildschirmfoto 2026-11-13.PNG" → "Bildschirmfoto-2026-11-13.png". */
 export function attachmentName(name: string, type: keyof typeof ATTACHMENT_TYPES, taken: string[]): string {
   const ext = ATTACHMENT_TYPES[type];
@@ -1412,7 +1478,7 @@ export function attachmentName(name: string, type: keyof typeof ATTACHMENT_TYPES
 }
 
 function attachmentInstructions(paths: string[]): string {
-  return `Images attached to this task (screenshots, mockups, …). Look at each of them before you start, e.g. with your tool for reading files or viewing images:\n${paths.map((p) => `- ${p}`).join('\n')}`;
+  return `Files attached to this task: images, UI mockups (.html), technical designs (.md). Read each before you start, e.g. with your tool for reading files or viewing images:\n${paths.map((p) => `- ${p}`).join('\n')}`;
 }
 
 /** Sandbox-name-safe slug, e.g. "Fix login bug!" → "fix-login-bug". */

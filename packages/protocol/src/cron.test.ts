@@ -104,5 +104,6 @@ describe('schedules', () => {
     expect(parsePlan(JSON.stringify({ summary: 'x'.repeat(5000), plan: 'y'.repeat(60_000) }))).toMatchObject({ summary: 'x'.repeat(4000), plan: 'y'.repeat(50_000) });
     for (const raw of ['', 'null', '{"summary":"no plan yet"}', '{"plan":42}', '{"plan":"half writ']) expect(parsePlan(raw, 'T'), raw).toEqual({ status: 'missing', at: 'T' });
     expect(planInstructions('/workspace/.cocoon/plan/ts_1')).toContain('/workspace/.cocoon/plan/ts_1/plan.json');
+    expect(planInstructions('/workspace/.cocoon/plan/ts_1')).toMatch(/<screen>\.html[\s\S]*<name>\.svg[\s\S]*design\.md/);
   });
 });

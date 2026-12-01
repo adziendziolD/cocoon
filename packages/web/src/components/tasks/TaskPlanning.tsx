@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import type { SandboxStatus, Task } from '@cocoon/protocol';
-import { Check, CircleStop, ExternalLink, Sparkles } from 'lucide-react';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { attachmentTypeOf, isDesignFile, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS, type SandboxStatus, type Task } from '@cocoon/protocol';
+import { Check, CircleStop, ExternalLink, Maximize2, Sparkles } from 'lucide-react';
+import { qk } from '../../api/keys';
 import { useAgents, useSettings, useWorkspaces } from '../../api/queries';
 import { rpc } from '../../api/rpc';
 import { useAction } from '../../api/useAction';
@@ -12,8 +14,11 @@ import { AgentStatusBadge } from '../Badge';
 import { Button } from '../Button';
 import { Dialog } from '../Dialog';
 import { MessageBox } from '../MessageBox';
-import { LoadingState } from '../States';
+import { ErrorState, LoadingState } from '../States';
+import { Tabs } from '../Tabs';
+import { FileView, viewFile, type ViewFile } from './DesignFrame';
 import { Section } from './TaskBits';
+import { AttachmentViewer } from './TaskImages';
 import { useStoreTask } from './useTaskActions';
 
 /** "Plan with agent": agent type and model (preset from the task), then task.plan. */
@@ -68,7 +73,10 @@ export function PlanDialog({ task, open, onClose }: { task: Task; open: boolean;
   );
 }
 
-/** The planning agent of a backlog task: its terminal, a message box and its latest plan, which can become the description. */
+/**
+ * The planning agent of a backlog task: its terminal and a message box next to its latest plan and designs (read live from
+ * its folder in the sandbox). The plan can become the description; the drawer widens while this is shown (data-planning).
+ */
 export function PlanningSection({ task, sandboxStatus, onNavigate }: { task: Task; sandboxStatus?: SandboxStatus; onNavigate: () => void }) {
   const t = useT();
   const agents = useAgents();
@@ -77,54 +85,98 @@ export function PlanningSection({ task, sandboxStatus, onNavigate }: { task: Tas
   const live = agent?.status !== 'exited' ? agent : undefined;
   const end = useAction(() => rpc('agent.kill', { agentId: task.planAgentId! }), { error: t('taskPlan.endFailed') });
   const apply = useAction(() => rpc('task.apply_plan', { taskId: task.id }), { success: t('taskPlan.applied'), error: t('taskPlan.applyFailed'), onSuccess: store });
+  const [tab, setTab] = useState('');
+  const [large, setLarge] = useState(false);
+
+  // The designs: what task.apply_plan attaches (the same filter, in the same order).
+  const sandboxId = task.sandboxId ?? '';
+  const dir = `.cocoon/plan/${task.id}`;
+  const listing = useQuery({
+    // Listed again whenever the agent's status changes (a turn ended or began).
+    queryKey: [...qk.files(sandboxId, dir), agent?.statusChangedAt],
+    queryFn: () => rpc('files.list', { sandboxId, path: dir }),
+    enabled: !!task.sandboxId && sandboxStatus === 'running',
+    placeholderData: keepPreviousData,
+  });
+  const found = (listing.data?.entries ?? []).filter(isDesignFile);
+  const designs = found.slice(0, MAX_ATTACHMENTS);
+  const entry = designs.find((e) => e.name === tab);
+  const design = useQuery({
+    // A file is read again only when it changed.
+    queryKey: ['plan.file', sandboxId, `${dir}/${entry?.name}`, entry?.modifiedAt],
+    queryFn: async (): Promise<ViewFile> => {
+      const file = await rpc('files.read', { sandboxId, path: `${dir}/${entry!.name}`, maxBytes: MAX_ATTACHMENT_BYTES });
+      return viewFile(entry!.name, attachmentTypeOf(entry!.name)!, file.content, file.encoding);
+    },
+    enabled: !!entry,
+    staleTime: Infinity,
+  });
+  const plan = task.plan?.plan;
+  const shown: ViewFile | undefined = entry ? design.data : plan ? { name: t('taskPlan.planTab'), kind: 'markdown', text: plan } : undefined;
 
   return (
-    <Section
-      title={t('taskPlan.title')}
-      action={
-        agent && (
-          <span className="flex items-center gap-2">
-            <AgentStatusBadge status={agent.status} />
-            {live && (
-              <Button size="sm" variant="ghost" icon={<CircleStop className="size-3.5" />} loading={end.isPending} onClick={() => end.mutate()}>
-                {t('taskPlan.end')}
-              </Button>
+    <div data-planning>
+      <Section
+        title={t('taskPlan.title')}
+        action={
+          agent && (
+            <span className="flex items-center gap-2">
+              <AgentStatusBadge status={agent.status} />
+              {live && (
+                <Button size="sm" variant="ghost" icon={<CircleStop className="size-3.5" />} loading={end.isPending} onClick={() => end.mutate()}>
+                  {t('taskPlan.end')}
+                </Button>
+              )}
+              <Link to={`/agents/${agent.id}`} onClick={onNavigate} className="inline-flex items-center gap-1 text-xs text-fg-muted hover:text-fg hover:underline">
+                <ExternalLink className="size-3.5" /> {t('taskDrawer.agentPage')}
+              </Link>
+            </span>
+          )
+        }
+      >
+        <div className="grid gap-4 lg:grid-cols-2">
+          <div className="min-w-0 space-y-3">
+            {agent ? (
+              <div className="relative h-[65vh] min-h-[420px] overflow-hidden rounded-xl border border-line">
+                <AgentConsole agent={agent} sandboxStatus={sandboxStatus} autoFocus={false} compact />
+              </div>
+            ) : (
+              <p className="text-sm text-fg-muted">{agents.isLoading ? t('common.loading') : t('taskDrawer.agentGone')}</p>
             )}
-            <Link to={`/agents/${agent.id}`} onClick={onNavigate} className="inline-flex items-center gap-1 text-xs text-fg-muted hover:text-fg hover:underline">
-              <ExternalLink className="size-3.5" /> {t('taskDrawer.agentPage')}
-            </Link>
-          </span>
-        )
-      }
-    >
-      <div className="space-y-3">
-        {agent ? (
-          <div className="relative h-[380px] overflow-hidden rounded-xl border border-line">
-            <AgentConsole agent={agent} sandboxStatus={sandboxStatus} autoFocus={false} compact />
+            {live && <MessageBox agentId={live.id} />}
           </div>
-        ) : (
-          <p className="text-sm text-fg-muted">{agents.isLoading ? t('common.loading') : t('taskDrawer.agentGone')}</p>
-        )}
-        {live && <MessageBox agentId={live.id} />}
-        <div className="rounded-xl border border-line bg-surface p-4">
-          <div className="mb-2 flex items-center justify-between gap-2">
-            <h4 className="text-sm font-semibold text-fg">{t('taskPlan.proposal')}</h4>
-            {task.plan?.plan && (
-              <Button size="sm" variant="primary" icon={<Check className="size-3.5" />} loading={apply.isPending} onClick={() => apply.mutate()} title={t('taskPlan.applyHint')}>
-                {t('taskPlan.apply')}
-              </Button>
+          <div className="min-w-0">
+            <Tabs tabs={[{ id: '', label: t('taskPlan.planTab') }, ...designs.map((e) => ({ id: e.name, label: e.name }))]} value={entry ? tab : ''} onChange={setTab} />
+            <div className="mb-3 flex items-start justify-between gap-2">
+              <div className="min-w-0 text-sm">
+                {!entry && task.plan?.summary && <p className="font-medium text-fg">{task.plan.summary}</p>}
+                {!entry && !plan && <p className="text-fg-muted">{t('taskPlan.noProposal')}</p>}
+                {found.length > MAX_ATTACHMENTS && <p className="text-xs text-amber-700 dark:text-amber-400">{t('taskPlan.tooManyDesigns', { count: found.length, max: MAX_ATTACHMENTS })}</p>}
+              </div>
+              <div className="flex shrink-0 gap-2">
+                {shown && (
+                  <Button size="sm" variant="ghost" icon={<Maximize2 className="size-3.5" />} onClick={() => setLarge(true)}>
+                    {t('taskPlan.openLarge')}
+                  </Button>
+                )}
+                {plan && (
+                  <Button size="sm" variant="primary" icon={<Check className="size-3.5" />} loading={apply.isPending} onClick={() => apply.mutate()} title={t('taskPlan.applyHint')}>
+                    {t('taskPlan.apply')}
+                  </Button>
+                )}
+              </div>
+            </div>
+            {entry && design.isError ? (
+              <ErrorState error={design.error} />
+            ) : entry && !design.data ? (
+              <LoadingState />
+            ) : (
+              shown && <FileView file={shown} className="h-[65vh] min-h-[420px]" />
             )}
           </div>
-          {task.plan?.plan ? (
-            <>
-              {task.plan.summary && <p className="mb-2 text-sm font-medium text-fg">{task.plan.summary}</p>}
-              <pre className="max-h-96 overflow-auto rounded-lg bg-surface-2 p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap text-fg">{task.plan.plan}</pre>
-            </>
-          ) : (
-            <p className="text-sm text-fg-muted">{t('taskPlan.noProposal')}</p>
-          )}
         </div>
-      </div>
-    </Section>
+      </Section>
+      <AttachmentViewer file={large ? (shown ?? null) : null} onClose={() => setLarge(false)} />
+    </div>
   );
 }
