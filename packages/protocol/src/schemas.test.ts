@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { ApiProvider, ContainerConfig, defaultMaxOutput, MAX_FIX_ROUNDS, MAX_LOOP_ITERATIONS, methods, ModelInfo, PROVIDER_PRESETS, SERVICE_PRESETS, Settings, SharedService, StageLoop, WorkflowStage, WorkspaceReview } from './index.ts';
+import { AGENT_TOOLS, ApiProvider, ContainerConfig, defaultMaxOutput, MAX_FIX_ROUNDS, MAX_LOOP_ITERATIONS, methods, ModelInfo, PROVIDER_PRESETS, SERVICE_PRESETS, Settings, SharedService, StageLoop, WorkflowStage, WorkspaceReview } from './index.ts';
+
+describe('AGENT_TOOLS', () => {
+  it('installs OpenCode 2 from its scoped CLI package without changing the tool or binary id', () => {
+    expect(AGENT_TOOLS.opencode).toEqual({ label: 'OpenCode', npm: '@opencode/cli', bin: 'opencode' });
+  });
+});
 
 describe('defaultMaxOutput', () => {
   it('is a quarter of the context window', () => {

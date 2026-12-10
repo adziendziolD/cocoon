@@ -95,32 +95,51 @@ describe('wireEndpoint', () => {
   describe('opencode', () => {
     const configOf = (wiring: ReturnType<typeof wireEndpoint>) => JSON.parse(wiring.env.OPENCODE_CONFIG_CONTENT!);
 
-    it('uses the OpenAI-compatible SDK for chat endpoints and passes the limits', () => {
+    it('uses the v2 OpenAI-compatible chat provider, inline model selection and limits', () => {
       const wiring = wireEndpoint('opencode', endpoint({ contextWindow: 65536, maxOutputTokens: 8192 }));
-      expect(wiring.args).toEqual(['-m', 'cocoon/qwen3-coder-30b']);
+      expect(wiring.args).toEqual([]);
+      expect(wiring.files).toEqual([]);
       expect(wiring.env[LLM_KEY_ENV]).toBe('cocoon-placeholder-key');
       const config = configOf(wiring);
-      expect(config.model).toBe('cocoon/qwen3-coder-30b');
-      expect(config.provider.cocoon).toEqual({
-        npm: '@ai-sdk/openai-compatible',
+      expect(config).toMatchObject({ $schema: 'https://opencode.ai/config.json', update: 'disable', share: 'disabled', model: 'cocoon/qwen3-coder-30b' });
+      expect(config).not.toHaveProperty('autoupdate');
+      expect(config).not.toHaveProperty('provider');
+      expect(config.providers.cocoon).toEqual({
+        package: '@opencode/ai/providers/openai-compatible',
         name: 'Local llama',
-        options: { baseURL: 'http://cocoon-proxy:8080/p-llama/v1', apiKey: '{env:COCOON_LLM_API_KEY}' },
+        settings: { baseURL: 'http://cocoon-proxy:8080/p-llama/v1', apiKey: '{env:COCOON_LLM_API_KEY}' },
         models: { 'qwen3-coder-30b': { name: 'qwen3-coder-30b', limit: { context: 65536, output: 8192 } } },
       });
-      // the key value itself never ends up in the config
+      // The key value itself never ends up in the config or model CLI arguments.
       expect(wiring.env.OPENCODE_CONFIG_CONTENT).not.toContain('cocoon-placeholder-key');
+      expect(wiring.args).not.toContain('-m');
     });
 
-    it('uses the Anthropic SDK with /v1 appended for messages endpoints', () => {
-      const config = configOf(wireEndpoint('opencode', endpoint({ style: 'messages', baseUrl: 'http://proxy/p-x' })));
-      expect(config.provider.cocoon.npm).toBe('@ai-sdk/anthropic');
-      expect(config.provider.cocoon.options.baseURL).toBe('http://proxy/p-x/v1');
+    it('uses the v2 Responses provider without changing its base URL', () => {
+      const wiring = wireEndpoint('opencode', endpoint({ style: 'responses' }));
+      expect(wiring.args).toEqual([]);
+      expect(configOf(wiring).providers.cocoon).toMatchObject({
+        package: '@opencode/ai/providers/openai-compatible/responses',
+        settings: { baseURL: 'http://cocoon-proxy:8080/p-llama/v1', apiKey: '{env:COCOON_LLM_API_KEY}' },
+      });
+    });
+
+    it.each([
+      { keyHeader: 'bearer' as const, setting: 'authToken' },
+      { keyHeader: 'x-api-key' as const, setting: 'apiKey' },
+    ])('uses $setting for $keyHeader Anthropic Messages endpoints', ({ keyHeader, setting }) => {
+      const wiring = wireEndpoint('opencode', endpoint({ style: 'messages', baseUrl: 'http://proxy/p-x', keyHeader, key: 'secret-message-key' }));
+      expect(wiring.args).toEqual([]);
+      const provider = configOf(wiring).providers.cocoon;
+      expect(provider.package).toBe('@opencode/ai/providers/anthropic-compatible');
+      expect(provider.settings).toEqual({ baseURL: 'http://proxy/p-x/v1', [setting]: '{env:COCOON_LLM_API_KEY}' });
+      expect(wiring.env.OPENCODE_CONFIG_CONTENT).not.toContain('secret-message-key');
     });
 
     it('sets only the known limits', () => {
-      expect(configOf(wireEndpoint('opencode', endpoint())).provider.cocoon.models['qwen3-coder-30b']).toEqual({ name: 'qwen3-coder-30b' });
-      expect(configOf(wireEndpoint('opencode', endpoint({ contextWindow: 4096 }))).provider.cocoon.models['qwen3-coder-30b'].limit).toEqual({ context: 4096 });
-      expect(configOf(wireEndpoint('opencode', endpoint({ maxOutputTokens: 512 }))).provider.cocoon.models['qwen3-coder-30b'].limit).toEqual({ output: 512 });
+      expect(configOf(wireEndpoint('opencode', endpoint())).providers.cocoon.models['qwen3-coder-30b']).toEqual({ name: 'qwen3-coder-30b' });
+      expect(configOf(wireEndpoint('opencode', endpoint({ contextWindow: 4096 }))).providers.cocoon.models['qwen3-coder-30b'].limit).toEqual({ context: 4096 });
+      expect(configOf(wireEndpoint('opencode', endpoint({ maxOutputTokens: 512 }))).providers.cocoon.models['qwen3-coder-30b'].limit).toEqual({ output: 512 });
     });
   });
 

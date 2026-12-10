@@ -857,11 +857,15 @@ Built-in types (editable, resettable). The CLIs live in the shared toolbox – i
 |---|---|---|---|
 | `claude-code` | `claude` (`@anthropic-ai/claude-code`) | Anthropic Messages – or any chat server via translation | status hooks, onboarding/trust dialogs skipped |
 | `codex` | `codex` (`@openai/codex`) | OpenAI Responses – or any chat server via translation | `notify` hook, workspace trusted, runs with `--sandbox danger-full-access` (CoCoon isolates), `OPENAI_API_KEY` passed via `-c model_provider=…` |
-| `opencode` | `opencode` (`opencode-ai`) | Chat / Messages / Responses natively | config passed via `OPENCODE_CONFIG_CONTENT`, `-m cocoon/<model>` |
+| `opencode` | `opencode` (`@opencode/cli`, OpenCode 2) | Chat / Messages / Responses natively | starts with `--standalone`; v2 inline config via `OPENCODE_CONFIG_CONTENT` selects `cocoon/<model>` (no `-m`) |
 | `pi` | `pi` (`@earendil-works/pi-coding-agent`) | Chat / Messages / Responses natively | provider written to `~/.pi/agent/models.json`, `--provider cocoon --model …` |
 | `qwen-code` | `qwen` (`@qwen-code/qwen-code`) | Chat natively | `OPENAI_BASE_URL` / `OPENAI_API_KEY` / `OPENAI_MODEL`, `-m` |
 | `gemini` | `gemini` (`@google/gemini-cli`) | – (Gemini API key only) | |
 | `shell` | `bash -l` | env vars only | prompt typed into the terminal |
+
+**Upgrading OpenCode 1 installations:** run the **Agent tools** update under *Settings → Updates* (or
+`pnpm cocoon update apply tools`). This rebuilds the toolbox with OpenCode 2 from `@opencode/cli` and removes the legacy
+`opencode-ai` package. Restart existing OpenCode agents afterwards so they use the new version.
 
 A profile defines `command`, `promptMode` (`arg` | `input`) and `promptFlag`, `adapter` (how providers are wired in;
 derived from the command if omitted), `tool`, `secrets`, `env`, `providers`, `model`, `hooks`, `workingPatterns`,

@@ -131,7 +131,8 @@ export class AgentManager {
       ids: { COCOON_AGENT_ID: id, COCOON_SANDBOX_ID: sandbox.id },
       explicit: params.env,
     });
-    const command = [...profile.command, ...wiring.args, ...codexOpenAiKeyArgs(wiring.adapter, wiring.kinds.size > 0, profile.command, env), ...(params.args ?? []), ...promptArgs];
+    const launchCommand = [...profile.command, ...wiring.args, ...codexOpenAiKeyArgs(wiring.adapter, wiring.kinds.size > 0, profile.command, env), ...(params.args ?? [])];
+    const command = [...withOpenCodeStandalone(profile, launchCommand), ...promptArgs];
     if (wiring.grants.size) {
       const grants = [...new Set([...(sandbox.grants ?? []), ...wiring.grants])];
       if (grants.length !== (sandbox.grants ?? []).length) {
@@ -629,6 +630,13 @@ export class AgentManager {
     const agents = this.settings.get().agents;
     return agents[kind] ?? agents.shell ?? { command: ['sh'], promptMode: 'input', secrets: [], env: {}, providers: [], skills: [], workingPatterns: [], blockedPatterns: [] };
   }
+}
+
+/** OpenCode 2 must not attach to the user's shared background service: each tmux agent owns its environment and server. */
+function withOpenCodeStandalone(profile: AgentProfile, command: string[]): string[] {
+  if (profileAdapter(profile) !== 'opencode' && profileTool(profile) !== 'opencode') return command;
+  if (command.some((arg) => arg === '--standalone' || arg === '--server' || arg.startsWith('--server='))) return command;
+  return [command[0]!, '--standalone', ...command.slice(1)];
 }
 
 function profileLabel(profile: AgentProfile, adapter: AgentAdapter): string {

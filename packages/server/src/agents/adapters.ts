@@ -79,19 +79,25 @@ export function wireEndpoint(adapter: AgentAdapter, endpoint: ModelEndpoint): Ad
     case 'opencode': {
       const config = {
         $schema: 'https://opencode.ai/config.json',
-        autoupdate: false,
+        update: 'disable',
         share: 'disabled',
-        provider: {
+        providers: {
           [PROVIDER_ID]: {
-            npm: style === 'messages' ? '@ai-sdk/anthropic' : '@ai-sdk/openai-compatible',
+            package:
+              style === 'messages' ? '@opencode/ai/providers/anthropic-compatible'
+              : style === 'responses' ? '@opencode/ai/providers/openai-compatible/responses'
+              : '@opencode/ai/providers/openai-compatible',
             name: label,
-            options: { baseURL: style === 'messages' ? `${baseUrl}/v1` : baseUrl, apiKey: `{env:${LLM_KEY_ENV}}` },
+            settings: {
+              baseURL: style === 'messages' ? `${baseUrl}/v1` : baseUrl,
+              ...(style === 'messages' && endpoint.keyHeader === 'bearer' ? { authToken: `{env:${LLM_KEY_ENV}}` } : { apiKey: `{env:${LLM_KEY_ENV}}` }),
+            },
             models: { [model]: { name: model, ...(ctx || out ? { limit: { ...(ctx ? { context: ctx } : {}), ...(out ? { output: out } : {}) } } : {}) } },
           },
         },
         model: `${PROVIDER_ID}/${model}`,
       };
-      return { env: { [LLM_KEY_ENV]: key, OPENCODE_CONFIG_CONTENT: JSON.stringify(config) }, args: ['-m', `${PROVIDER_ID}/${model}`], files: [] };
+      return { env: { [LLM_KEY_ENV]: key, OPENCODE_CONFIG_CONTENT: JSON.stringify(config) }, args: [], files: [] };
     }
     case 'pi':
       return {
