@@ -25,6 +25,7 @@ function set(next: Builds) {
 
 /** Live image-build logs, fed by `image.build` events (kept outside react-query: it is append-only stream data). */
 export const buildStore = {
+  clear: () => set({}),
   start(kind: BuildKey, buildId: string) {
     const cur = state[kind];
     if (cur?.buildId === buildId) return;

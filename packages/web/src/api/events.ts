@@ -2,6 +2,7 @@ import { useEffect, useSyncExternalStore } from 'react';
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import type { ActivityEntry, Agent, CocoonEvent, Sandbox, Schedule, ServiceInfo, Task, WireError, Workspace } from '@cocoon/protocol';
 import { useLanguage } from '../i18n';
+import { getToken } from '../lib/auth';
 import { buildStore } from './builds';
 import { qk } from './keys';
 import { rpc, wsUrl } from './rpc';
@@ -107,6 +108,9 @@ export function applyEvent(qc: QueryClient, event: CocoonEvent): void {
       void qc.invalidateQueries({ queryKey: qk.sandboxes });
       break;
     }
+    case 'task.shares_changed':
+      void qc.invalidateQueries({ queryKey: qk.shares });
+      break;
     case 'task.updated': {
       const task = event.task;
       qc.setQueryData<Task>(qk.task(task.id), task);
@@ -164,6 +168,7 @@ export function useEventSync(enabled: boolean): void {
   useEffect(() => {
     if (!enabled) return;
     let ws: WebSocket | null = null;
+    const token = getToken();
     let stopped = false;
     let attempt = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -176,6 +181,7 @@ export function useEventSync(enabled: boolean): void {
         ws?.send(JSON.stringify({ id: 'ev', method: 'events.subscribe', params: {} }));
       };
       ws.onmessage = (msg) => {
+        if (stopped || token !== getToken()) return;
         let data: { id?: string | number; result?: unknown; error?: WireError; event?: CocoonEvent };
         try {
           data = JSON.parse(String(msg.data));

@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { DisplayName, Identity, SetupLink, UserInfo, UserRole, Username } from './auth.ts';
-import { CockpitLayout, GithubIssues, Task, TaskAttachment, TaskPriority, TaskStatus, Workspace, WORKSPACE_KEY, WorkspaceReview } from './orchestration.ts';
+import { CockpitLayout, GithubIssues, SharedTask, Task, TaskAttachment, TaskPriority, TaskStatus, Workspace, WORKSPACE_KEY, WorkspaceReview } from './orchestration.ts';
 import {
   ActivityEntry,
   Agent,
@@ -711,6 +711,26 @@ export const methods = {
     result: z.array(Task),
   },
   'task.get': { description: 'Gets one task.', mcp: true, params: TaskRef, result: Task },
+  'task.share': {
+    description: 'Gives a user read access to the task text, priority and status.',
+    params: TaskRef.extend({ username: Username }), result: Ok,
+  },
+  'task.unshare': {
+    description: 'Revokes a task share.',
+    params: TaskRef.extend({ username: Username }), result: Ok,
+  },
+  'task.recipients': {
+    description: 'Usernames with access to this task.',
+    params: TaskRef, result: z.array(z.string()),
+  },
+  'task.shared': {
+    description: 'Live read-only tasks shared with this account.',
+    params: Empty, result: z.array(SharedTask),
+  },
+  'task.copy_shared': {
+    description: 'Copies shared text and priority to the caller’s own backlog.',
+    params: TaskRef.extend({ workspaceId: z.string() }), result: Task,
+  },
   'task.create': {
     description: 'Creates a task in a workspace (status backlog by default; "queued" lets auto-run start it).',
     mcp: true,

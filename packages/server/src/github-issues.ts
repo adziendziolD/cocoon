@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { GithubIssue, GithubIssues, MethodParams, MethodResult, Task } from '@cocoon/protocol';
 import { CocoonError } from './errors.ts';
 import { t } from './i18n.ts';
@@ -109,7 +110,7 @@ export class IssueService {
   }
 
   private async load(repo: string, token: string | undefined, refresh: boolean): Promise<GithubIssue[]> {
-    const key = `${repo}|${token ? 'auth' : 'anon'}`;
+    const key = `${repo}|${token ? createHash('sha256').update(token).digest('hex') : 'anon'}`;
     const cached = this.cache.get(key);
     if (cached && !refresh && Date.now() - cached.at < CACHE_MS) return cached.issues;
 

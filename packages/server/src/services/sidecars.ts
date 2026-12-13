@@ -82,6 +82,11 @@ export class Sidecars {
 
   constructor(private readonly deps: { docker: DockerDriver; sandboxes: SandboxManager; log: (msg: string, err?: unknown) => void }) {}
 
+  private get instance(): string {
+    const owner = this.deps.docker.userId;
+    return owner ? `${INSTANCE}-${owner}` : INSTANCE;
+  }
+
   /** Sandbox ids contain "_", service ids never do: names cannot clash. */
   name(serviceId: string, sandboxId: string): string {
     return `${CONTAINER_PREFIX}${serviceId}-${sandboxId}`;
@@ -144,13 +149,13 @@ export class Sidecars {
         Env: Object.entries(spec.env).map(([k, v]) => `${k}=${v}`),
         Entrypoint: spec.entrypoint,
         Cmd: spec.cmd,
-        Labels: { 'cocoon.managed': 'true', 'cocoon.service': record.id, [SIDECAR_LABEL]: sandboxId, [INSTANCE_LABEL]: INSTANCE, [CONFIG_LABEL]: configHash(record) },
+        Labels: { 'cocoon.managed': 'true', 'cocoon.service': record.id, [SIDECAR_LABEL]: sandboxId, [INSTANCE_LABEL]: this.instance, [CONFIG_LABEL]: configHash(record) },
         HostConfig: {
           // Ports, hostname, DNS and extra hosts come from the sandbox (Docker rejects them in this mode).
           NetworkMode: `container:${handle}`,
           // Labelled so that sweep() finds a volume whose container is gone (dockerode's type wants every option).
           Mounts: spec.dataPath
-            ? [{ Type: 'volume', Source: this.volume(record.id, sandboxId), Target: spec.dataPath, VolumeOptions: { Labels: { 'cocoon.service': record.id, [SIDECAR_LABEL]: sandboxId, [INSTANCE_LABEL]: INSTANCE } } as unknown as MountSettings['VolumeOptions'] }]
+            ? [{ Type: 'volume', Source: this.volume(record.id, sandboxId), Target: spec.dataPath, VolumeOptions: { Labels: { 'cocoon.service': record.id, [SIDECAR_LABEL]: sandboxId, [INSTANCE_LABEL]: this.instance } } as unknown as MountSettings['VolumeOptions'] }]
             : [],
           Memory: (record.memoryMb ?? 1024) * 1024 * 1024,
           ...CONTAINER_HARDENING,
@@ -210,7 +215,7 @@ export class Sidecars {
     // The label, not the name: the default instance's prefix "cocoon-svc-" is a prefix of every other instance's names.
     const pairs = [...containers, ...(volumes ?? [])]
       .map((c) => c.Labels ?? {})
-      .filter((l) => (l[INSTANCE_LABEL] ?? '') === INSTANCE && l['cocoon.service'])
+      .filter((l) => (l[INSTANCE_LABEL] ?? '') === this.instance && l['cocoon.service'])
       .map((l) => ({ serviceId: l['cocoon.service']!, sandboxId: l[SIDECAR_LABEL]! }));
     return [...new Map(pairs.map((p) => [`${p.serviceId}/${p.sandboxId}`, p])).values()];
   }

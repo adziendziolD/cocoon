@@ -27,7 +27,7 @@ export class TokenService {
   }
 
   /** Which token this is (id and name), or undefined if the value is no token. The token from COCOON_TOKEN has the id "env". */
-  identify(provided: string | undefined): { id: string; name: string } | undefined {
+  identify(provided: string | undefined): { id: string; name: string; userId?: string } | undefined {
     if (!provided) return undefined;
     const hash = sha256(provided);
     if (this.envHash && timingSafeEqual(hash, this.envHash)) return { id: ENV_TOKEN_ID, name: 'COCOON_TOKEN' };
@@ -38,7 +38,7 @@ export class TokenService {
       record.lastUsedAt = new Date(now).toISOString();
       this.store.putToken(record);
     }
-    return { id: record.id, name: record.name };
+    return { id: record.id, name: record.name, ...(record.userId && { userId: record.userId }) };
   }
 
   /** Whether the token with this id (see identify) still works: sockets opened with it check this. */
@@ -51,28 +51,33 @@ export class TokenService {
     this.revokedListeners.add(listener);
   }
 
-  list(): TokenInfo[] {
-    return this.store.tokens().map(({ hash: _hash, ...info }) => info);
+  list(userId?: string): TokenInfo[] {
+    return this.store.tokens().filter((t) => t.userId === userId).map(({ hash: _hash, userId: _owner, ...info }) => info);
   }
 
-  create(name: string): { token: string; info: TokenInfo } {
+  create(name: string, userId?: string): { token: string; info: TokenInfo } {
     const token = `cct_${randomBytes(24).toString('base64url')}`;
     const record: TokenRecord = {
       id: newId('tk'),
+      userId,
       name,
       hash: sha256(token).toString('hex'),
       preview: `${token.slice(0, 8)}…${token.slice(-4)}`,
       createdAt: new Date().toISOString(),
     };
     this.store.putToken(record);
-    const { hash: _hash, ...info } = record;
+    const { hash: _hash, userId: _owner, ...info } = record;
     return { token, info };
   }
 
-  revoke(id: string): void {
-    if (!this.store.tokens().some((t) => t.id === id)) throw notFound('token', id);
+  revoke(id: string, userId?: string): void {
+    if (!this.store.tokens().some((t) => t.id === id && t.userId === userId)) throw notFound('token', id);
     this.store.putToken({ id, delete: true });
     for (const listener of this.revokedListeners) listener(id);
+  }
+
+  revokeAll(userId: string): void {
+    for (const token of this.list(userId)) this.revoke(token.id, userId);
   }
 
   /**
@@ -81,7 +86,7 @@ export class TokenService {
    */
   ensureAdminToken(): string | undefined {
     const file = join(this.store.dataDir, 'admin-token.txt');
-    if (!this.envHash && this.store.tokens().length === 0) {
+    if (!this.envHash && this.list().length === 0) {
       const { token } = this.create('Admin');
       writeFileSync(file, `${token}\n`, { mode: 0o600 });
       return token;

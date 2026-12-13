@@ -139,13 +139,13 @@ Architecture and design details (German): [docs/ARCHITECTURE.md](docs/ARCHITECTU
 | **Agent detail** | Live terminal (type directly), status with plain-language explanation, "waiting for your decision" banner with Yes/No buttons, send messages, quick keys (Enter, Esc, Ctrl+C, arrows, Tab), stop |
 | **Agents** | All agents across sandboxes, blocked ones first |
 | **Activity** | Live log of everything that happened |
-| **Settings** | *General* (language), *Credentials / API keys*, *API providers*, *Agent types*, *Sandbox defaults* (incl. image builds), *Network & security* (allowlist, credential proxy, blocked connections), *Users* (accounts, roles, setup links), *Access & integrations* (API tokens, MCP and CLI snippets), *Advanced* (status timings, git author), *My account* (password, sign out; every user sees only this page) |
+| **Settings** | *General* (language), *Credentials / API keys*, *API providers*, *Agent types*, *Sandbox defaults* (incl. image builds), *Network & security* (allowlist, credential proxy, blocked connections), *Users* (accounts, roles, setup links), *Access & integrations* (API tokens, MCP and CLI snippets), *Advanced* (status timings, git author), *My account* (password and sign out) |
 
 Everything updates live over a WebSocket. The sidebar and browser tab show how many agents are waiting for you.
 
 ## Users and roles
 
-The admin token printed at the first start keeps working and always has full access. Everybody else gets an account under
+The admin token printed at first start keeps access to the original installation space and machine administration. Create personal accounts under
 *Settings → Users* (or with `pnpm cocoon users add`) and signs in with a username and password.
 
 **Inviting someone**
@@ -159,27 +159,53 @@ The admin token printed at the first start keeps working and always has full acc
 role, resetting and deleting a user also end their sessions at once, including open terminals and event streams. Nobody can lock,
 demote, reset or delete their own account, so an admin cannot lock themselves out. Users change their own password under *My account*.
 
-**Roles**
+**Personal spaces**
 
-| | Admin | Member |
+Each account starts with an empty space. Open *Settings → Credentials* to add your own GitHub tokens, ChatGPT sign-in for
+Codex and other agent keys. Choose the GitHub token per workspace or override it in a sandbox. Each space also has its
+own agent profiles, API providers, Git author, workflows, webhooks, environment variables, activity, cockpit layouts,
+workspaces, tasks, schedules, sandboxes, services and terminals. The CLI and MCP use the space of the supplied token.
+
+| Access | Admin | Member |
 |---|---|---|
-| Sandboxes, agents, terminals, files, git, tasks, schedules, workspaces, previews, environment variables | yes | yes |
-| Use the stored credentials through sandboxes | yes | yes. They cannot read or change them through the API. Model API keys stay out of sandboxes behind the credential proxy; what does reach a sandbox, notably the GitHub token, can be read from a terminal there |
-| Credentials, API providers, settings, network allowlist, notifications, shared services (add, change, credentials) | yes | no |
-| API tokens, users, updates, restart, image builds | yes | no |
+| Work in own space, manage personal credentials and API tokens, share tasks | Yes | Yes |
+| Manage agent profiles, providers, workflows, notifications and Git author | Yes | Yes, with public provider presets or operator-approved base URLs and built-in status patterns |
+| Manage services in own space | Yes | Attach configured services only |
+| Manage accounts, images, toolbox, sandbox defaults, status timings, network policy and updates | Yes | No |
 
-Everyone sees the same sandboxes, agents, tasks and activity: accounts separate who may *configure* CoCoon, not whose work is whose.
-Treat members like colleagues you trust with a shell on the sandboxes: they can run any code there, choose the network
-mode, and see what other users did. The image and the runtime (gVisor, Kata) of a sandbox are an admin's choice: members get the
-defaults from the settings and the server refuses both from them. Whatever reaches a sandbox can be read from a terminal in it: the GitHub token (it cannot go
-through the credential proxy), the ChatGPT access token for Codex (never its refresh token) and, unless `COCOON_PROXY_EXTRA_SECRETS=1`, the Claude subscription token and the Gemini key. Sandboxes
-without a network get no credentials at all. Which GitHub token a sandbox or workspace uses is an admin's choice: members stay with
-the default `GITHUB_TOKEN` (or the token an admin set on the workspace) and the server refuses any other name from them. Give CoCoon
-GitHub tokens with minimal scope and rotate them when a member leaves.
-Secret environment variables stay write-only: a member can replace a value, but cannot make it visible or change its proxy host
-without entering it again. Which method a role may call is one table in
-[`packages/server/src/auth/access.ts`](packages/server/src/auth/access.ts); a method without an entry does not compile.
-API and admin tokens are always admins.
+Roles apply within the signed-in account. An admin's task list and credential settings show that admin's own data.
+Server operators and account administrators are trusted. They control the host or can reset a password and sign in
+with the new setup link. Disabling an account suspends automation and sharing and requests a stop for its running
+sandboxes. Deletion removes access and grants. Data on disk and stopped sandboxes are retained for operator recovery.
+Recreating a username creates a new, empty space. Account locks, role changes, administrator password resets and
+deletions revoke personal API tokens as well as sessions.
+
+**Sharing a task**
+
+Open a task, select *Share*, and enter the recipient's CoCoon username. *Tasks → Shared with me* shows a live,
+read-only view of the title, description, priority and status. Review the text for sensitive information before
+sharing. Attachments, plans, execution history, repositories, credentials, agents and terminals remain private.
+The recipient can copy the text and priority into a personal workspace's backlog. This does not start an agent.
+Revoking access or deleting the original removes the live view. Any copies already made remain independent.
+The CLI equivalents are `task share <taskId> <username>`, `task recipients <taskId>`, `task unshare <taskId> <username>`,
+`task shared` and `task copy-shared <taskId> <workspaceId>`.
+
+**Upgrades and backups**
+
+The original data, environment credentials, admin token and previously issued unowned API tokens stay in the
+installation space. Existing password accounts get personal spaces without a copy of the old credentials. Review
+old API tokens and revoke any that were handed out for shared use. Use the original login to share selected tasks.
+Back up the whole data directory, including each `spaces/<account-id>/` directory, its `env.key` and attachments.
+The account identifier stays stable across password and role changes.
+
+To allow a provider endpoint for members, set `COCOON_MEMBER_PROVIDER_URLS` to a comma-separated list of exact
+base URLs you trust. Agents can read any value delivered to their sandbox, including the selected GitHub token and
+Codex access token. Use least-privilege keys. Docker and Podman create separate internal and open networks and
+a credential proxy per active space on first use. Size the host's available network address pools accordingly.
+Kubernetes and bubblewrap use a common proxy process with route tables selected by sandbox identity.
+This is application-level isolation on a shared machine. Use separate deployments for mutually untrusted operators
+or workloads, especially with bubblewrap host networking. Explicitly published network ports are reachable by
+anyone on that network.
 
 **How sign-in is protected**
 
@@ -202,7 +228,7 @@ API and admin tokens are always admins.
   without the typed name, which is often a password in the wrong field.
 - Passwords and sessions cross the network, so expose CoCoon only through HTTPS (see [Deployment](#deployment)), a VPN or an SSH tunnel.
 
-Not included yet: two-factor authentication, single sign-on, per-user ownership and quotas, API tokens that belong to a user.
+Two-factor authentication, single sign-on and per-user resource quotas remain open.
 
 ## Core concepts
 
@@ -307,7 +333,7 @@ available ones): `runsc` = gVisor user-space kernel, `kata-fc` = Kata Containers
 
 **Control plane:** binds to `127.0.0.1` by default. API tokens are stored as SHA-256 hashes and compared in constant time.
 Users sign in with passwords and get server-side sessions, see [Users and roles](#users-and-roles).
-Admin methods (settings, secrets, tokens, images) are not exposed via MCP. Git credentials are passed per command as `GIT_CONFIG_*`
+Configuration methods (settings, secrets, tokens, images) are not exposed via MCP. Git credentials are passed per command as `GIT_CONFIG_*`
 variables and never written into the sandbox. Note: with Docker, cocoond needs the Docker socket, which is root-equivalent – run
 it as a dedicated user on a dedicated host, or prefer rootless Podman / bubblewrap, which need no root at all.
 
@@ -351,8 +377,8 @@ login. Otherwise the ChatGPT sign-in wins over `OPENAI_API_KEY` for Codex (other
 sign-in to run Codex on the key.
 
 Limits: the access token can be read in the sandbox, like `GITHUB_TOKEN`. `chatgpt.com` and `auth.openai.com` must stay
-allowlisted. Usage counts against the plan's limits across all sandboxes. With several users, every member's Codex runs on this
-account, and OpenAI's terms forbid sharing an account: use it for your own instance. An agent running for days on a toolbox
+allowlisted. Usage counts against the plan's limits across your own sandboxes. Each user signs in to their own ChatGPT
+account in their personal space. An agent running for days on a toolbox
 Codex older than about February 2026 must be restarted after a renewal. Deleting the secret removes the managed copies from the
 sandboxes; the OpenAI session itself ends only when you sign out in ChatGPT (not verified).
 
@@ -416,7 +442,7 @@ Changing the file path of a level does not remove the file at the old path.
 
 **Secrets**: values are encrypted at rest (AES-256-GCM; key in `<data dir>/env.key`, mode `0600`, kept apart from `state.json` and bound
 per variable), masked in the UI and API (`env.get`, `env.resolve`, `sandbox.get`, the activity log – only variables marked *not secret* show
-their value) and never logged. The `env.*` methods are admin-only and not offered over MCP. Names starting with `COCOON_` and the proxy
+their value) and never logged. The `env.*` methods work within the caller’s space and are unavailable over MCP. Names starting with `COCOON_` and the proxy
 variables (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, …) are reserved. Back up `env.key` together with `state.json`; without it the stored values
 cannot be decrypted (they are skipped and have to be set again). API secrets (*Secrets*) in `state.json` use the same key and are encrypted the same way; a `state.json` from an older version with plaintext secrets is converted on the first start.
 
@@ -1087,7 +1113,7 @@ Tools: `system_info`, `sandbox_create/list/get/update/start/stop/delete/exec/dif
 `workspace_list/get/create/update/delete`, `task_list/get/create/update/delete/start/approve/reject/stop/plan` – so a lead agent can
 plan work as tasks, let sub-agents run them and review the results. `services_list/connections/attach/detach/reset` let agents use the
 [shared services](#shared-services-databases--mocks) (attaching a custom container with scope *sandbox* starts the sandbox's own container).
-Admin methods (settings, secrets, tokens, images) are intentionally not available via MCP.
+Configuration methods (settings, secrets, tokens, images) are intentionally not available via MCP.
 
 ## HTTP & WebSocket API
 
@@ -1114,11 +1140,11 @@ role may not call the method), `rate_limited` (429, with a `Retry-After` header)
 | System | `system.info`, `system.setup_status`, `activity.list` |
 | Images | `image.status`, `image.build` |
 | Environment | `env.get/set/unset/import/resolve/apply` (not in MCP) |
-| Admin | `settings.get/update/reset`, `secrets.list/set/delete`, `tokens.list/create/revoke`, `providers.test`, `notifications.test`, `egress.denied` (admins only, except `settings.get` and `secrets.list`, which members get without webhook URL, without masked values, without the values of agent environment variables and without credentials inside provider URLs) |
+| Settings and credentials | `settings.get/update/reset`, `secrets.list/set/delete`, `codex_login.start/status`, `tokens.list/create/revoke`, `providers.test`, `notifications.test`, `egress.denied` (admin) |
 | Account | `auth.me`, `auth.logout`, `auth.change_password` |
 | Users | `users.list/create/update/reset_password/delete` (admins only) |
 | Workspaces | `workspace.list/get/create/update/delete` |
-| Tasks | `task.list/get/create/update/delete/start/approve/reject/stop` |
+| Tasks | `task.list/get/create/update/delete/start/approve/reject/stop`, `task.share/unshare/recipients/shared/copy_shared` |
 | Scheduled agents | `schedule.list/get/create/update/delete/run/preview` |
 | Cockpit | `layout.get/save` |
 | Sandboxes | `sandbox.create/list/get/update/start/stop/delete/exec/diff/apply_patch` |
@@ -1146,6 +1172,7 @@ Everything is configurable in the UI. Environment variables (all optional, see [
 | `COCOON_HOST` | `127.0.0.1` | Listen address |
 | `COCOON_PORT` | `7420` | Listen port |
 | `COCOON_PUBLIC_URL` | – | Public URL used in the printed login link |
+| `COCOON_MEMBER_PROVIDER_URLS` | empty | Additional exact provider base URLs for members, separated by commas |
 | `COCOON_DATA_DIR` | `<repo>/.data` | State, secrets, admin token, egress policy |
 | `COCOON_TOKEN` | – | Additional fixed API token (≥ 16 chars); otherwise an admin token is generated |
 | `COCOON_SESSION_IDLE_MINUTES` | `480` | Minutes without activity until a user's session ends |

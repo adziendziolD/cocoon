@@ -57,6 +57,7 @@ export class AgentManager {
   /** Login pushes run one after another, so an older copy never lands after a newer one. */
   private loginSync: Promise<void> = Promise.resolve();
   private loginTimer?: NodeJS.Timeout;
+  private watchingLogin = false;
 
   constructor(
     private readonly settings: SettingsService,
@@ -328,16 +329,19 @@ export class AgentManager {
     this.timer = setInterval(() => void this.poll(), pollIntervalMs);
     // Renew the ChatGPT login in time; onChange also fires on the renewal itself and when a user replaces or deletes it.
     this.loginTimer = setInterval(() => void this.syncCodexLogin(), 3_600_000);
-    this.secrets.onChange(() => void this.syncCodexLogin());
-    // A sandbox started again may still hold a managed copy that was renewed or deleted while it was stopped.
-    // Not awaited: the push may wait behind a renewal and other pushes, and spawn writes its own copy anyway.
-    this.sandboxes.addHooks({ started: async (sb) => void this.syncCodexLogin(sb) });
+    if (!this.watchingLogin) {
+      this.watchingLogin = true;
+      this.secrets.onChange(() => { if (this.loginTimer) void this.syncCodexLogin(); });
+      // A stopped sandbox may hold a copy renewed or deleted while it was stopped.
+      this.sandboxes.addHooks({ started: async (sb) => void this.syncCodexLogin(sb) });
+    }
     void this.syncCodexLogin();
   }
 
   stop(): void {
     clearInterval(this.timer);
     clearInterval(this.loginTimer);
+    this.loginTimer = undefined;
   }
 
   /** Pushes a renewed (or removed) ChatGPT login into running sandboxes, or just into `only`. Never rejects. */

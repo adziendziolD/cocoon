@@ -31,6 +31,7 @@ export const CocoonEvent = z.discriminatedUnion('type', [
   z.object({ type: z.literal('activity'), entry: ActivityEntry }),
   z.object({ type: z.literal('workspace.updated'), workspace: Workspace }),
   z.object({ type: z.literal('workspace.deleted'), workspaceId: z.string() }),
+  z.object({ type: z.literal('task.shares_changed') }),
   z.object({ type: z.literal('task.updated'), task: Task }),
   z.object({ type: z.literal('task.deleted'), taskId: z.string(), workspaceId: z.string() }),
   z.object({ type: z.literal('schedule.updated'), schedule: Schedule }),

@@ -8,6 +8,7 @@ import { Callout } from '../components/HelpText';
 import { ErrorState, LoadingState } from '../components/States';
 import { IssueBadges } from '../components/tasks/IssueImport';
 import { AutomationBar } from '../components/tasks/AutomationBar';
+import { SharedTasks } from '../components/tasks/TaskSharing';
 import { TaskBoard } from '../components/tasks/TaskBoard';
 import { WorkspaceSwitcher } from '../components/WorkspaceSwitcher';
 import { useT } from '../i18n';
@@ -40,6 +41,8 @@ export function TasksPage() {
           </>
         }
       />
+
+      <SharedTasks workspaceId={workspace?.id} />
 
       {tasks.isLoading || workspaces.isLoading ? (
         <LoadingState />

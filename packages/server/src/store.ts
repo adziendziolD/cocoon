@@ -97,6 +97,8 @@ export interface EnvScopeRecord {
 }
 
 export interface TokenRecord {
+  /** Absent for installation tokens, including tokens created before personal spaces. */
+  userId?: string;
   id: string;
   name: string;
   hash: string;
@@ -142,6 +144,8 @@ interface State {
   sessions: Record<string, SessionRecord>;
   workspaces: Record<string, Workspace>;
   tasks: Record<string, Task>;
+  /** Task id → persistent recipient account ids. Kept out of tasks and their execution inputs. */
+  shares?: Record<string, string[]>;
   /** Scheduled agents. */
   schedules: Record<string, Schedule>;
   /** Cockpit layouts by workspace id ("_global" for the overall layout). */
@@ -170,7 +174,7 @@ export class Store {
   private readonly locked: Record<string, StoredSecret> = {};
   private state: State = { sandboxes: {}, agents: {}, secrets: {}, tokens: {}, users: {}, sessions: {}, workspaces: {}, tasks: {}, schedules: {}, layouts: {}, services: {}, envScopes: {} };
 
-  constructor(readonly dataDir: string) {
+  constructor(readonly dataDir: string, readonly userId?: string) {
     mkdirSync(dataDir, { recursive: true, mode: 0o700 });
     this.file = join(dataDir, 'state.json');
     this.vault = EnvVault.in(dataDir);
@@ -230,7 +234,7 @@ export class Store {
   }
 
   sandbox(id: string): SandboxRecord | undefined {
-    return this.state.sandboxes[id];
+    return Object.hasOwn(this.state.sandboxes, id) ? this.state.sandboxes[id] : undefined;
   }
 
   putSandbox(record: SandboxRecord): void {
@@ -250,7 +254,7 @@ export class Store {
   }
 
   agent(id: string): AgentRecord | undefined {
-    return this.state.agents[id];
+    return Object.hasOwn(this.state.agents, id) ? this.state.agents[id] : undefined;
   }
 
   putAgent(record: AgentRecord): void {
@@ -334,7 +338,7 @@ export class Store {
   }
 
   workspace(id: string): Workspace | undefined {
-    return this.state.workspaces[id];
+    return Object.hasOwn(this.state.workspaces, id) ? this.state.workspaces[id] : undefined;
   }
 
   putWorkspace(workspace: Workspace): void {
@@ -347,7 +351,10 @@ export class Store {
     delete this.state.layouts[id];
     delete this.state.envScopes[`workspace:${id}`];
     const taskIds = this.tasks().filter((task) => task.workspaceId === id).map((task) => task.id);
-    for (const taskId of taskIds) delete this.state.tasks[taskId];
+    for (const taskId of taskIds) {
+      delete this.state.tasks[taskId];
+      delete this.state.shares?.[taskId];
+    }
     for (const schedule of this.schedules()) if (schedule.workspaceId === id) delete this.state.schedules[schedule.id];
     this.flush();
     // After the flush: if writing the state fails, the tasks are still there and must keep their images.
@@ -359,7 +366,7 @@ export class Store {
   }
 
   task(id: string): Task | undefined {
-    return this.state.tasks[id];
+    return Object.hasOwn(this.state.tasks, id) ? this.state.tasks[id] : undefined;
   }
 
   putTask(task: Task): void {
@@ -367,7 +374,29 @@ export class Store {
     this.flush();
   }
 
+  recipients(taskId: string): string[] {
+    return this.state.shares?.[taskId] ?? [];
+  }
+
+  share(taskId: string, userId: string, enabled: boolean): void {
+    const ids = new Set(this.recipients(taskId));
+    if (enabled) ids.add(userId);
+    else ids.delete(userId);
+    this.state.shares ??= {};
+    if (ids.size) this.state.shares[taskId] = [...ids];
+    else delete this.state.shares[taskId];
+    this.flush();
+  }
+
+  sharedWith(userId: string): Task[] {
+    return Object.entries(this.state.shares ?? {}).flatMap(([id, ids]) => {
+      const task = ids.includes(userId) && this.task(id);
+      return task ? [task] : [];
+    });
+  }
+
   deleteTask(id: string): void {
+    delete this.state.shares?.[id];
     delete this.state.tasks[id];
     this.flush();
     this.deleteAttachments(id);
@@ -417,7 +446,7 @@ export class Store {
   }
 
   schedule(id: string): Schedule | undefined {
-    return this.state.schedules[id];
+    return Object.hasOwn(this.state.schedules, id) ? this.state.schedules[id] : undefined;
   }
 
   putSchedule(schedule: Schedule): void {
@@ -444,7 +473,7 @@ export class Store {
   }
 
   service(id: string): ServiceRecord | undefined {
-    return this.state.services[id];
+    return Object.hasOwn(this.state.services, id) ? this.state.services[id] : undefined;
   }
 
   putService(record: ServiceRecord): void {
@@ -470,7 +499,7 @@ export class Store {
   }
 
   envScope(key: string): EnvScopeRecord | undefined {
-    return this.state.envScopes[key];
+    return Object.hasOwn(this.state.envScopes, key) ? this.state.envScopes[key] : undefined;
   }
 
   putEnvScope(key: string, record: EnvScopeRecord | undefined): void {
@@ -480,7 +509,7 @@ export class Store {
   }
 
   layout(key: string): CockpitLayout | undefined {
-    return this.state.layouts[key];
+    return Object.hasOwn(this.state.layouts, key) ? this.state.layouts[key] : undefined;
   }
 
   putLayout(key: string, layout: CockpitLayout): void {

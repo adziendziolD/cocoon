@@ -29,6 +29,7 @@ export interface AuthOptions {
 
 export interface AuthDeps {
   hasher?: PasswordHasher;
+  onAccountChange?: (id: string) => void;
   throttle?: LoginThrottle;
   log?: (message: string, err?: unknown) => void;
   now?: () => number;
@@ -110,7 +111,7 @@ export class AuthService {
     private readonly tokens: TokenService,
     private readonly activity: ActivityLog,
     private readonly options: AuthOptions,
-    deps: AuthDeps = {},
+    private readonly deps: AuthDeps = {},
   ) {
     this.hasher = deps.hasher ?? new PasswordHasher();
     this.throttle = deps.throttle ?? new LoginThrottle();
@@ -141,7 +142,11 @@ export class AuthService {
   authenticate(provided: string | undefined): Principal | undefined {
     if (!provided) return undefined;
     const token = this.tokens.identify(provided);
-    if (token) return { kind: 'token', role: 'admin', credentialId: `${TOKEN_PREFIX}${token.id}`, name: token.name };
+    if (token) {
+      const user = token.userId ? this.store.user(token.userId) : undefined;
+      if (token.userId && (!user?.passwordHash || user.disabled)) return undefined;
+      return { kind: 'token', role: user?.role ?? 'admin', credentialId: `${TOKEN_PREFIX}${token.id}`, name: token.name, ...(user && { userId: user.id }) };
+    }
     return this.authenticateSession(provided);
   }
 
@@ -172,7 +177,10 @@ export class AuthService {
   }
 
   identity(caller: Principal): Identity {
-    if (caller.kind === 'token') return { kind: 'token', role: 'admin', tokenName: caller.name };
+    if (caller.kind === 'token') {
+      const user = caller.userId ? this.store.user(caller.userId) : undefined;
+      return { kind: 'token', role: caller.role, tokenName: caller.name, ...(user && { user: { id: user.id, username: user.username, displayName: user.displayName } }) };
+    }
     const session = this.store.session(caller.credentialId.slice(SESSION_PREFIX.length));
     return {
       kind: 'user',
@@ -360,7 +368,11 @@ export class AuthService {
     }
     this.store.putUser(next);
     // Sessions carry no role: ending them makes a new role or a lock effective at once, also on open sockets.
-    if (roleChanged || input.disabled) this.endSessions(this.sessionIdsOf(user.id));
+    if (roleChanged || input.disabled) {
+      this.endSessions(this.sessionIdsOf(user.id));
+      this.tokens.revokeAll(user.id);
+    }
+    if (disabledChanged) this.deps.onAccountChange?.(user.id);
     if (roleChanged) this.activity.add('info', next.role === 'admin' ? 'activity.userAdmin' : 'activity.userMember', { name: user.username });
     if (disabledChanged) this.activity.add('info', input.disabled ? 'activity.userDisabled' : 'activity.userEnabled', { name: user.username });
     return this.info(next);
@@ -375,6 +387,7 @@ export class AuthService {
     const next: UserRecord = { ...rest, setup: stored };
     this.store.putUser(next);
     this.endSessions(this.sessionIdsOf(user.id));
+    this.tokens.revokeAll(user.id);
     this.activity.add('info', 'activity.userReset', { name: user.username });
     return { user: this.info(next), setup: link };
   }
@@ -383,7 +396,9 @@ export class AuthService {
     const user = this.userById(userId);
     if (this.isSelf(caller, user)) throw new CocoonError('bad_request', t('error.userSelf'));
     this.endSessions(this.sessionIdsOf(user.id));
+    this.tokens.revokeAll(user.id);
     this.store.deleteUser(user.id);
+    this.deps.onAccountChange?.(user.id);
     this.activity.add('info', 'activity.userDeleted', { name: user.username });
   }
 
@@ -394,7 +409,7 @@ export class AuthService {
   }
 
   private isSelf(caller: Principal, user: UserRecord): boolean {
-    return caller.kind === 'user' && caller.userId === user.id;
+    return caller.userId === user.id;
   }
 
   private info(user: UserRecord): UserInfo {

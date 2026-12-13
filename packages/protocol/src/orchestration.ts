@@ -276,6 +276,11 @@ export const Task = z.object({
 });
 export type Task = z.infer<typeof Task>;
 
+/** Only the fields the owner explicitly shares. Never extend this with execution or repository data. */
+export const SharedTask = Task.pick({ id: true, title: true, description: true, status: true, priority: true, updatedAt: true })
+  .extend({ owner: z.string().nullable() });
+export type SharedTask = z.infer<typeof SharedTask>;
+
 /** Cockpit layout: a tree of splits whose leaves are panes showing an agent terminal or a tool view. */
 export type LayoutNode =
   | { type: 'split'; direction: 'row' | 'column'; sizes: number[]; children: LayoutNode[] }

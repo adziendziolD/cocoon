@@ -1,3 +1,4 @@
+import { spaceKey } from '../../lib/space';
 import type { MessageKey } from '../../i18n';
 
 export const STEP_IDS = ['welcome', 'system', 'ai', 'github', 'defaults', 'sandbox', 'agent', 'done'] as const;
@@ -32,7 +33,7 @@ const STORAGE_KEY = 'cocoon.onboarding';
 export function loadState(): PersistedState {
   const empty: PersistedState = { step: 'welcome', passed: [], drafts: {} };
   try {
-    const raw = sessionStorage.getItem(STORAGE_KEY);
+    const raw = sessionStorage.getItem(spaceKey(STORAGE_KEY));
     if (!raw) return empty;
     const data = JSON.parse(raw) as Partial<PersistedState>;
     return {
@@ -48,7 +49,7 @@ export function loadState(): PersistedState {
 export function saveState(state: PersistedState): void {
   const drafts = Object.fromEntries(Object.entries(state.drafts).filter(([k]) => !k.startsWith('secret.')));
   try {
-    sessionStorage.setItem(STORAGE_KEY, JSON.stringify({ ...state, drafts }));
+    sessionStorage.setItem(spaceKey(STORAGE_KEY), JSON.stringify({ ...state, drafts }));
   } catch {
     // Storage unavailable (privacy mode) – progress just won't survive a reload.
   }
@@ -57,7 +58,7 @@ export function saveState(state: PersistedState): void {
 /** Forgets the wizard progress of this tab, so the next visit of /onboarding starts at the welcome step. */
 export function clearOnboardingSession(): void {
   try {
-    sessionStorage.removeItem(STORAGE_KEY);
+    sessionStorage.removeItem(spaceKey(STORAGE_KEY));
   } catch {
     // ignore
   }

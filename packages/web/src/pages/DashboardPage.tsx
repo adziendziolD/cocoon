@@ -13,6 +13,7 @@ import { Button, ButtonLink } from '../components/Button';
 import { Card, CardHeader, PageHeader } from '../components/Card';
 import { EmptyState } from '../components/EmptyState';
 import { SectionTitle, useOpenCreateSandbox } from '../components/Layout';
+import { Callout } from '../components/HelpText';
 import { SetupChecklist } from '../components/SetupChecklist';
 import { ErrorState, LoadingState } from '../components/States';
 import { useT } from '../i18n';
@@ -57,8 +58,14 @@ export function DashboardPage() {
         }
       />
 
-      {/* Its steps lead to admin pages (credentials, images, services). */}
       {isAdmin && <SetupChecklist />}
+      {!isAdmin && setup.data?.steps.some((step) => step.id === 'credentials' && !step.done) && (
+        <div className="mb-6">
+          <Callout tone="info" action={<ButtonLink to="/settings/secrets">{t('settingsNav.secrets')}</ButtonLink>}>
+            {t('space.setup')}
+          </Callout>
+        </div>
+      )}
 
       {(blocked.length > 0 || broken.length > 0 || review.length > 0) && (
         <section className="mb-8">

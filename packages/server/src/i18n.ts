@@ -11,7 +11,11 @@ export const messages = {
   'error.forbidden': { de: 'Dafür fehlt dir die Berechtigung. Frag einen Admin.', en: 'You do not have permission for this. Ask an admin.' },
   'error.internal': { de: 'Unerwarteter Fehler. Bitte später erneut versuchen.', en: 'Unexpected error. Please try again later.' },
   'error.bodyTooLarge': { de: 'Die Anfrage ist zu groß.', en: 'The request is too large.' },
-  'error.forbiddenToken': { de: 'Nur Admins dürfen ein anderes GitHub-Token als das Standard-Token wählen.', en: 'Only admins may choose a GitHub token other than the default one.' },
+  'error.shareTarget': { de: 'Gib den Benutzernamen eines anderen aktiven Kontos ein.', en: 'Enter the username of another active account.' },
+  'error.memberProvider': {
+    de: 'Mitglieder können öffentliche Vorlagen und vom Server freigegebene Anbieter-URLs verwenden.',
+    en: 'Members can use public presets and provider URLs approved by the server.',
+  },
   'error.rateLimited': { de: 'Zu viele Versuche. Bitte in {seconds} Sekunden erneut versuchen.', en: 'Too many attempts. Please try again in {seconds} seconds.' },
   'error.busy': { de: 'Der Server ist gerade ausgelastet. Bitte gleich noch einmal versuchen.', en: 'The server is busy right now. Please try again in a moment.' },
   'error.loginFailed': { de: 'Benutzername oder Passwort ist falsch.', en: 'Wrong username or password.' },

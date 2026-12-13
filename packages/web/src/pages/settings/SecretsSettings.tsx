@@ -34,7 +34,7 @@ export function SecretsSettings() {
   const del = useAction((name: string) => rpc('secrets.delete', { name }), {
     success: (_, name) => t('secrets.deleted', { name: secretLabel(name, lang) }),
     error: t('common.deleteFailed'),
-    invalidate: [qk.secrets, qk.setup],
+    invalidate: [qk.secrets, qk.setup, ['github.issues'], ['models.list']],
     onSuccess: () => setToDelete(null),
   });
 
@@ -250,7 +250,7 @@ function AddSecretDialog({ open, onClose, github = false }: { open: boolean; onC
   const save = useAction(() => rpc('secrets.set', { name, value }), {
     success: t('secrets.add.success'),
     error: t('common.saveFailed'),
-    invalidate: [qk.secrets],
+    invalidate: [qk.secrets, qk.setup, ['github.issues'], ['models.list']],
     onSuccess: () => {
       setName(github ? 'GITHUB_TOKEN_' : '');
       setValue('');

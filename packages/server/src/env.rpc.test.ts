@@ -16,7 +16,7 @@ import type { EgressManager } from './egress.ts';
 import { WorkspaceService } from './workspaces.ts';
 
 const REAL = 'sk_live_RPCSECRET999';
-const admin: Principal = { kind: 'token', role: 'admin', credentialId: 'token:test', name: 'test' };
+const admin: Principal = { kind: 'token', role: 'admin', credentialId: 'token:test', userId: 'us_1', name: 'test' };
 const member: Principal = { kind: 'user', role: 'member', credentialId: 'session:test', userId: 'us_1', username: 'alice' };
 let dir: string;
 beforeEach(() => {
@@ -25,7 +25,7 @@ beforeEach(() => {
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 function setup() {
-  const store = new Store(dir);
+  const store = new Store(dir, 'us_1');
   const bus = new EventBus();
   const activity = new ActivityLog(bus);
   const settings = new SettingsService(store, bus, undefined);

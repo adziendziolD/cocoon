@@ -117,15 +117,24 @@ Benutzers. Ohne Token gehen nur `POST /v1/auth/login`, `/v1/auth/setup-info` und
 | Geplante Agenten | `schedule.list/get/create/update/delete/run/preview` |
 | Events (WS) | `sandbox.updated/deleted`, `agent.updated`, `schedule.updated/deleted`, `settings.updated`, `image.build`, `activity` |
 
-Admin-Methoden (Settings, Secrets, Tokens, Images) sind **nicht** als MCP-Tools verfügbar – ein steuernder Agent kann Sandboxes und
+Konfigurationsmethoden (Settings, Secrets, Tokens, Images) sind **nicht** als MCP-Tools verfügbar – ein steuernder Agent kann Sandboxes und
 Agenten bedienen, aber keine Keys auslesen oder Sicherheitseinstellungen ändern.
 
-**Rollen:** `rpc.ts` prüft bei jedem Aufruf (HTTP, WebSocket, MCP) zuerst, ob die Rolle des Aufrufers die Methode darf. Die Tabelle dazu steht
-in `src/auth/access.ts` und ist vollständig typisiert: eine neue Methode ohne Eintrag lässt sich nicht kompilieren. Mitglieder bekommen `secrets.list`
-und `settings.get` reduziert (ohne maskierte Werte und ohne Webhook-URL) und keine Events über Updates und Image-Builds.
-Was in eine Sandbox gelangt (GitHub-Token; ohne `COCOON_PROXY_EXTRA_SECRETS=1` auch Claude-Abo-Token und Gemini-Key), kann ein Mitglied dort per
-Terminal lesen. Sandboxes ohne Netzwerk bekommen keine Zugangsdaten. Secret-Env-Variablen kann ein Mitglied nur mit neuem Wert sichtbar machen
-oder umleiten (`EnvService.set`, Option `restricted`).
+**Benutzerbereiche und Rollen**
+
+`spaces.ts` wählt für HTTP, WebSocket, MCP, Terminal und Archiv den Bereich anhand der authentifizierten Benutzer-ID.
+Die Installation behält die bisherigen Daten, den Admin-Token und Tokens ohne Benutzer-ID. Jedes Konto hat unter
+`spaces/<id>/` einen eigenen Store, einen Schlüssel, Anhänge, einen EventBus und eigene Dienste. Aufgaben, Zeitpläne,
+Agenten und die Erneuerung der Codex-Anmeldung verwenden auch im Hintergrund dieselben Abhängigkeiten. Die Installation
+verwaltet die Konten, Images, Updates und die Einstellungen für Sandbox, Netzwerk und Statusintervalle.
+`rpc.ts` prüft Rolle und Bereich. Die vollständige Methodentabelle in `src/auth/access.ts` wird beim Kompilieren geprüft.
+
+`task-sharing.ts` speichert Freigaben als Empfänger-IDs beim Original. Der Empfänger sieht über `task.shared` nur die
+freigegebenen Felder. Bei Änderungen signalisiert `task.shares_changed` ohne Inhalt, dass neu geladen werden soll.
+`task.copy_shared` prüft die Freigabe erneut und legt eine unabhängige Aufgabe im eigenen Backlog an.
+Docker und Podman trennen die Netzwerke und Proxy-Container der Bereiche. Im gemeinsamen Prozess für Kubernetes
+und bubblewrap wählt die Sandbox die passende Routentabelle. Der Port-Gateway prüft für Vorschauen eine an die
+Zuordnung gebundene HMAC, bevor er Daten an eine Sandbox weiterleitet.
 
 ## 6. Netzwerk & Secrets
 
@@ -288,7 +297,7 @@ löscht – nie über Kommandozeilen.
 **Control Plane**
 - Bindet standardmäßig nur an `127.0.0.1`; von außen nur über TLS-Reverse-Proxy (`deploy/Caddyfile`) oder VPN (WireGuard/Tailscale).
 - Tokens: Beim ersten Start wird ein Admin-Token erzeugt (`.data/admin-token.txt`); weitere Tokens in der UI. Gespeichert werden nur
-  SHA-256-Hashes; Vergleich timing-safe. Optional zusätzlich `COCOON_TOKEN` aus der Umgebung. Tokens sind immer Admins.
+  SHA-256-Hashes; Vergleich timing-safe. Optional zusätzlich `COCOON_TOKEN` aus der Umgebung. Persönliche API-Tokens übernehmen Bereich und Rolle des Kontos.
 - Benutzer (`src/auth/`): Anmeldung mit Benutzername und Passwort. Neue Benutzer bekommen einen Einrichtungs-Link (einmalig, 72 Stunden, Token im
   URL-Fragment, nur der Hash wird gespeichert) und wählen ihr Passwort selbst. Passwörter: scrypt (N=2^17, r=8, p=1), timing-safe, mindestens 12 Zeichen,
   höchstens zwei Hashes gleichzeitig. Falsche Versuche werden pro Konto (exponentielle Sperre bis 15 Minuten, auch für unbekannte Namen) und pro
@@ -356,7 +365,7 @@ Mehrsprachigkeit (de/en), eigene API-Anbieter, Benutzer mit Passwort-Anmeldung u
 
 Offen:
 1. **Remote-Driver** (Vercel Sandbox, E2B) als weitere `SandboxDriver`-Implementierung.
-2. **Multi-User, Rest**: Benutzer und Rollen (Admin, Mitglied) gibt es; offen sind Zwei-Faktor/SSO, Besitz je Benutzer, Token-Scopes und Tokens je Benutzer, Quotas, Audit-Log; SQLite/Postgres statt JSON-Store.
+2. **Multi-User, Rest**: Benutzer und Rollen (Admin, Mitglied) gibt es; offen sind Zwei-Faktor/SSO, feinere Token-Berechtigungen, Quotas, Audit-Log; SQLite/Postgres statt JSON-Store.
 3. **Credential-Proxy für weitere Dienste** (GitHub, OAuth-Token) und kurzlebige Tokens.
 4. **Templates/Snapshots** für schnellen Sandbox-Start; persistente Volumes.
 5. **Benachrichtigungen** (E-Mail/Slack/Push), wenn ein Agent blockiert oder fertig ist.

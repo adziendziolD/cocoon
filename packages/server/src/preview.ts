@@ -93,7 +93,15 @@ export function servePreview(ports: PortService, req: IncomingMessage, res: Serv
   if (!hostPort) {
     return page(res, 401, 'Not logged in to this preview', 'Open the preview from CoCoon (Sandbox → Ports). / Öffne die Vorschau aus CoCoon heraus (Sandbox → Ports).');
   }
-  const upstream = request({ host: '127.0.0.1', port: hostPort, method: req.method, path: route.rest, headers: upstreamHeaders(req, target.port, route.prefix) }, (up) => {
+  const upstream = request({
+    host: '127.0.0.1', port: hostPort, method: req.method, path: route.rest, headers: upstreamHeaders(req, target.port, route.prefix),
+    createConnection: () => {
+      const socket = connect(hostPort, '127.0.0.1');
+      const preamble = ports.preamble(route);
+      if (preamble) socket.write(preamble);
+      return socket;
+    },
+  }, (up) => {
     res.writeHead(up.statusCode ?? 502, route.prefix ? pathModeHeaders(up.headers) : up.headers);
     up.pipe(res);
   });
@@ -117,7 +125,9 @@ export function upgradePreview(ports: PortService, req: IncomingMessage, socket:
     socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
     return;
   }
+  const preamble = ports.preamble(target);
   const upstream = connect(hostPort, '127.0.0.1', () => {
+    if (preamble) upstream.write(preamble);
     const headers = upstreamHeaders(req, target.port, target.prefix);
     let raw = `${req.method} ${target.rest} HTTP/${req.httpVersion}\r\n`;
     for (const [key, value] of Object.entries(headers)) for (const v of Array.isArray(value) ? value : [value]) raw += `${key}: ${v}\r\n`;

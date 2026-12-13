@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import type { AgentAdapter, EnvScopeRef } from '@cocoon/protocol';
+import { selectSpace } from '../lib/space';
 import { qk } from './keys';
 import { isNotFound, rpc } from './rpc';
 
@@ -34,7 +35,15 @@ export const useUpdateStatus = (enabled = true) =>
   });
 
 /** Who is signed in: the role and, for a user, the account. */
-export const useMe = () => useQuery({ queryKey: qk.me, queryFn: () => rpc('auth.me'), staleTime: 5 * 60_000 });
+export const useMe = () => useQuery({
+  queryKey: qk.me,
+  queryFn: async () => {
+    const identity = await rpc('auth.me');
+    selectSpace(identity.user?.id);
+    return identity;
+  },
+  staleTime: 5 * 60_000,
+});
 export const useUsers = () => useQuery({ queryKey: qk.users, queryFn: () => rpc('users.list') });
 
 export const useSettings = () => useQuery({ queryKey: qk.settings, queryFn: () => rpc('settings.get') });

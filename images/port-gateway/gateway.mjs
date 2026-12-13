@@ -6,6 +6,7 @@
 // Plain TCP piping, so HTTP, WebSockets and any other protocol work. Unmapped ports close the connection right away.
 // Dependency-free on purpose (runs in the egress-proxy image).
 import net from 'node:net';
+import { timingSafeEqual } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
 
 let MAP_FILE = process.env.PORTS_MAP ?? '/ports/ports.json';
@@ -25,7 +26,7 @@ let mtime = 0;
 /** Open connections per listening port, with the target they were opened for. */
 const connections = new Map();
 
-const sameTarget = (a, b) => Boolean(a && b && a.host === b.host && a.port === b.port);
+const sameTarget = (a, b) => Boolean(a && b && a.host === b.host && a.port === b.port && a.preamble === b.preamble);
 
 function load() {
   try {
@@ -48,28 +49,46 @@ function serve(port, bind) {
     load();
     const target = mapping[String(port)];
     if (!target) return client.destroy();
-    const upstream = net.connect(target.port, target.host);
-    const open = connections.get(port) ?? new Set();
-    connections.set(port, open);
-    const conn = {
-      target,
-      close: () => {
-        open.delete(conn);
-        client.destroy();
-        upstream.destroy();
-      },
+    if (!target.preamble) return forward(client, port, target);
+    // Only cocoond knows a preview's preamble. Shared ports remain plain TCP.
+    const expected = Buffer.from(target.preamble, 'hex');
+    client.on('error', () => client.destroy());
+    client.setTimeout(5000, () => client.destroy());
+    const verify = () => {
+      const received = client.read(expected.length);
+      if (!received) return;
+      client.off('readable', verify);
+      client.setTimeout(0);
+      load();
+      if (received.length !== expected.length || !timingSafeEqual(expected, received) || !sameTarget(target, mapping[String(port)])) return client.destroy();
+      forward(client, port, target);
     };
-    open.add(conn);
-    const close = conn.close;
-    client.on('close', close);
-    upstream.on('close', close);
-    upstream.setTimeout(0);
-    client.on('error', close);
-    upstream.on('error', close);
-    client.pipe(upstream).pipe(client);
+    client.on('readable', verify);
   });
   server.on('error', (err) => console.error(`port ${port}: ${err.message}`));
   server.listen(port, bind);
+}
+
+function forward(client, port, target) {
+  const upstream = net.connect(target.port, target.host);
+  const open = connections.get(port) ?? new Set();
+  connections.set(port, open);
+  const conn = {
+    target,
+    close: () => {
+      open.delete(conn);
+      client.destroy();
+      upstream.destroy();
+    },
+  };
+  open.add(conn);
+  const close = conn.close;
+  client.on('close', close);
+  upstream.on('close', close);
+  upstream.setTimeout(0);
+  client.on('error', close);
+  upstream.on('error', close);
+  client.pipe(upstream).pipe(client);
 }
 
 /** Listens on the ports and follows the mapping file. */

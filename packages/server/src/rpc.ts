@@ -1,8 +1,8 @@
 import { z } from 'zod';
-import { CODEX_LOGIN_SECRET, isMethodName, methods, type MethodName, type MethodResult, type Methods, type SetupStep } from '@cocoon/protocol';
+import { CODEX_LOGIN_SECRET, isMethodName, methods, type ApiProvider, type MethodName, type MethodResult, type Methods, type SetupStep } from '@cocoon/protocol';
 import type { ActivityLog } from './activity.ts';
 import type { AgentManager } from './agents/manager.ts';
-import { mayCall, mayUseParams, redactResult } from './auth/access.ts';
+import { mayCall, mayUseParams, memberProviderAllowed, redactResult } from './auth/access.ts';
 import type { Principal } from './auth/principal.ts';
 import type { AuthService } from './auth/users.ts';
 import type { CodexLogin } from './codex-login.ts';
@@ -21,6 +21,7 @@ import type { SecretsService } from './secrets.ts';
 import type { SettingsService } from './settings.ts';
 import type { Store } from './store.ts';
 import type { ScheduleService } from './schedules.ts';
+import type { TaskSharing } from './task-sharing.ts';
 import type { TaskService } from './tasks.ts';
 import type { TokenService } from './tokens.ts';
 import type { WorkspaceService as WorkspacesService } from './workspaces.ts';
@@ -44,12 +45,15 @@ export interface RpcContext {
   auth: AuthService;
   images: ImageService;
   egress: EgressManager;
+  /** Setup checks the installation proxy. Personal containers are created with the first networked sandbox. */
+  installationEgress?: EgressManager;
   activity: ActivityLog;
   sandboxes: SandboxManager;
   workspace: WorkspaceService;
   agents: AgentManager;
   workspaces: WorkspacesService;
   tasks: TaskService;
+  sharing: TaskSharing;
   notifier: Notifier;
   services: ServiceManager;
   updates: UpdateService;
@@ -89,7 +93,7 @@ export function createRpc(ctx: RpcContext) {
       const [info, imageInfo, proxyRunning] = await Promise.all([
         driver.info().catch(() => undefined),
         images.status(),
-        egress.running(),
+        (ctx.installationEgress ?? egress).running(),
       ]);
       const sandboxImage = imageInfo.find((i) => i.kind === 'sandbox');
       const toolbox = imageInfo.find((i) => i.kind === 'agents');
@@ -157,13 +161,13 @@ export function createRpc(ctx: RpcContext) {
     },
     'codex_login.start': () => codexLogin.start(),
     'codex_login.status': async (p) => codexLogin.status(p.loginId),
-    'tokens.list': async () => tokens.list(),
+    'tokens.list': async () => tokens.list(store.userId),
     'tokens.create': async (p) => {
-      const created = tokens.create(p.name);
+      const created = tokens.create(p.name, store.userId);
       activity.add('info', 'activity.tokenCreated', { name: p.name });
       return created;
     },
-    'tokens.revoke': async (p) => (tokens.revoke(p.id), ok),
+    'tokens.revoke': async (p) => (tokens.revoke(p.id, store.userId), ok),
     'auth.me': async (_p, _signal, caller) => auth.identity(caller),
     'auth.logout': async (p, _signal, caller) => (auth.logout(caller, p.everywhere), ok),
     'auth.change_password': async (p, _signal, caller) => (await auth.changePassword(caller, p.currentPassword, p.newPassword), ok),
@@ -230,6 +234,11 @@ export function createRpc(ctx: RpcContext) {
       return ok;
     },
 
+    'task.recipients': async (p) => ctx.sharing.recipients(store, p.taskId),
+    'task.share': async (p) => (ctx.sharing.set(store, p.taskId, p.username, true), ok),
+    'task.unshare': async (p) => (ctx.sharing.set(store, p.taskId, p.username, false), ok),
+    'task.shared': async () => ctx.sharing.inbox(store.userId),
+    'task.copy_shared': async (p) => ctx.sharing.copy(store.userId, tasks, p),
     'task.list': async (p) => tasks.list(p.workspaceId),
     'task.get': async (p) => tasks.get(p.taskId),
     'task.create': async (p) => tasks.create(p),
@@ -283,13 +292,19 @@ export function createRpc(ctx: RpcContext) {
 
   /** Every way in (HTTP, WebSocket, MCP) ends here, with the caller, so the access check cannot be skipped. */
   return async function call(caller: Principal, method: string, rawParams: unknown, signal?: AbortSignal): Promise<unknown> {
+    if (caller.userId !== store.userId) throw new CocoonError('forbidden', t('error.forbidden'));
     if (!isMethodName(method)) throw new CocoonError('not_found', t('error.unknownMethod', { method }));
     // Before the parameters are looked at: a caller without permission learns nothing about the method.
     if (!mayCall(caller.role, method)) throw new CocoonError('forbidden', t('error.forbidden'));
     const schema: z.ZodType = methods[method].params;
     const parsed = schema.safeParse(rawParams ?? {});
     if (!parsed.success) throw new CocoonError('bad_request', t('error.invalidParams', { details: z.prettifyError(parsed.error) }), z.treeifyError(parsed.error));
-    if (!mayUseParams(caller.role, method, parsed.data)) throw new CocoonError('forbidden', t('error.forbiddenToken'));
+    if (!mayUseParams(caller.role, method, parsed.data)) throw new CocoonError('forbidden', t('error.forbidden'));
+    if (caller.role === 'member' && (method === 'settings.update' || method === 'providers.test')) {
+      const p = parsed.data as { providers?: Record<string, ApiProvider>; provider?: ApiProvider };
+      const endpoints = p.provider ? [p.provider] : Object.values(p.providers ?? {});
+      if (!endpoints.every(memberProviderAllowed)) throw new CocoonError('forbidden', t('error.memberProvider'));
+    }
     const handler = handlers[method] as (params: unknown, signal: AbortSignal | undefined, caller: Principal) => Promise<unknown>;
     return redactResult(method, await handler(parsed.data, signal, caller), caller);
   };

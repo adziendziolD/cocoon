@@ -43,6 +43,7 @@ import { ReportBadge, ScheduledTag } from '../schedules/ScheduleBits';
 import { WorkspaceTag } from '../WorkspaceSwitcher';
 import { PriorityIcon, Section, StageChips, TaskStatusBadge } from './TaskBits';
 import { TaskImageGallery } from './TaskImages';
+import { ShareTask } from './TaskSharing';
 import { PlanDialog, PlanningSection } from './TaskPlanning';
 import { useOpenInCockpit, useOpenTask, useTaskActions } from './useTaskActions';
 
@@ -165,6 +166,7 @@ function TaskDetail({ task, allTasks, onClose }: { task: Task; allTasks: Task[];
         <div className="mb-1 flex flex-wrap items-center gap-2">
           <WorkspaceTag workspaceId={task.workspaceId} />
           <TaskStatusBadge status={s} />
+          <ShareTask key={task.id} taskId={task.id} />
           {task.priority !== 'normal' && <Badge tone={task.priority === 'high' ? 'red' : 'slate'}>{t(`task.priority.${task.priority}`)}</Badge>}
         </div>
       </DrawerHeader>

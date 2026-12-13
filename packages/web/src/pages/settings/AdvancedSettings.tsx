@@ -1,3 +1,4 @@
+import { useIdentity } from '../../lib/identity';
 import type { Settings } from '@cocoon/protocol';
 import { useSettings } from '../../api/queries';
 import { Card, CardBody, CardHeader } from '../../components/Card';
@@ -14,6 +15,7 @@ type Draft = Pick<Settings, 'status' | 'git'>;
 export function AdvancedSettings() {
   const t = useT();
   const settings = useSettings();
+  const { isAdmin } = useIdentity();
   const source = settings.data ? { status: settings.data.status, git: settings.data.git } : undefined;
   const { draft, setDraft, dirty, reset } = useDraft<Draft>(source);
   const save = useSaveSettings(undefined, (s) => reset({ status: s.status, git: s.git }));
@@ -27,18 +29,22 @@ export function AdvancedSettings() {
 
   return (
     <div className="space-y-6">
-      <Callout tone="warning">{t('advanced.warning')}</Callout>
-      <Card>
-        <CardHeader title={t('advanced.status.title')} description={t('advanced.status.description')} />
-        <CardBody className="grid gap-4 sm:grid-cols-2">
-          <Field label={t('advanced.status.poll')} error={pollErr} hint={t('advanced.status.pollHint')}>
-            <Input type="number" min={200} step={100} value={draft.status.pollIntervalMs} onChange={(e) => setDraft({ ...draft, status: { ...draft.status, pollIntervalMs: ms(e.target.value) } })} />
-          </Field>
-          <Field label={t('advanced.status.idle')} error={idleErr} hint={t('advanced.status.idleHint')}>
-            <Input type="number" min={500} step={100} value={draft.status.idleAfterMs} onChange={(e) => setDraft({ ...draft, status: { ...draft.status, idleAfterMs: ms(e.target.value) } })} />
-          </Field>
-        </CardBody>
-      </Card>
+      {isAdmin && (
+        <>
+          <Callout tone="warning">{t('advanced.warning')}</Callout>
+          <Card>
+            <CardHeader title={t('advanced.status.title')} description={t('advanced.status.description')} />
+            <CardBody className="grid gap-4 sm:grid-cols-2">
+              <Field label={t('advanced.status.poll')} error={pollErr} hint={t('advanced.status.pollHint')}>
+                <Input type="number" min={200} step={100} value={draft.status.pollIntervalMs} onChange={(e) => setDraft({ ...draft, status: { ...draft.status, pollIntervalMs: ms(e.target.value) } })} />
+              </Field>
+              <Field label={t('advanced.status.idle')} error={idleErr} hint={t('advanced.status.idleHint')}>
+                <Input type="number" min={500} step={100} value={draft.status.idleAfterMs} onChange={(e) => setDraft({ ...draft, status: { ...draft.status, idleAfterMs: ms(e.target.value) } })} />
+              </Field>
+            </CardBody>
+          </Card>
+        </>
+      )}
       <Card>
         <CardHeader title={t('advanced.git.title')} description={t('advanced.git.description')} />
         <CardBody className="grid gap-4 sm:grid-cols-2">
@@ -50,7 +56,7 @@ export function AdvancedSettings() {
           </Field>
         </CardBody>
       </Card>
-      <SaveBar visible={dirty} onSave={() => save.mutate(draft)} onDiscard={() => reset()} saving={save.isPending} disabled={!!pollErr || !!idleErr} />
+      <SaveBar visible={dirty} onSave={() => save.mutate(isAdmin ? draft : { git: draft.git })} onDiscard={() => reset()} saving={save.isPending} disabled={!!pollErr || !!idleErr} />
     </div>
   );
 }

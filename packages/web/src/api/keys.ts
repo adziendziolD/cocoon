@@ -41,6 +41,9 @@ export const qk = {
   workspace: (id: string) => ['workspace', id] as const,
   /** All tasks of all workspaces; views filter client-side (like agents). */
   tasks: ['tasks'] as const,
+  shares: ['shares'] as const,
+  sharedTasks: ['shares', 'inbox'] as const,
+  recipients: (id: string) => ['shares', 'recipients', id] as const,
   githubIssues: (workspaceId: string) => ['github.issues', workspaceId] as const,
   task: (id: string) => ['task', id] as const,
   /** All scheduled agents; views filter by workspace client-side. */

@@ -1,3 +1,5 @@
+import { getToken } from '../../lib/auth';
+import { spaceKey } from '../../lib/space';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import type { CockpitLayout, LayoutNode } from '@cocoon/protocol';
@@ -13,7 +15,7 @@ const localKey = (key: string) => `cocoon.cockpit.layout.${key || 'global'}`;
 
 function readLocal(key: string): LayoutNode | null {
   try {
-    const raw = localStorage.getItem(localKey(key));
+    const raw = localStorage.getItem(spaceKey(localKey(key)));
     return raw ? sanitize((JSON.parse(raw) as CockpitLayout).root) : null;
   } catch {
     return null;
@@ -22,7 +24,7 @@ function readLocal(key: string): LayoutNode | null {
 
 function writeLocal(key: string, layout: CockpitLayout) {
   try {
-    localStorage.setItem(localKey(key), JSON.stringify(layout));
+    localStorage.setItem(spaceKey(localKey(key)), JSON.stringify(layout));
   } catch {
     // quota / privacy mode – the server copy is the source of truth anyway
   }
@@ -35,6 +37,7 @@ function writeLocal(key: string, layout: CockpitLayout) {
  */
 export function useLayoutPersistence(key: string) {
   const qc = useQueryClient();
+  const token = getToken();
   const query = useCockpitLayout(key);
   const [state, setState] = useState<{ key: string; root: LayoutNode | null; loadedEmpty: boolean }>({ key, root: null, loadedEmpty: false });
   const [saveState, setSaveState] = useState<SaveState>('idle');
@@ -45,7 +48,7 @@ export function useLayoutPersistence(key: string) {
     clearTimeout(timer.current);
     const job = pending.current;
     pending.current = null;
-    if (!job) return;
+    if (!job || getToken() !== token) return;
     const layout: CockpitLayout = { root: job.root, updatedAt: new Date().toISOString() };
     writeLocal(job.key, layout);
     setSaveState('saving');
@@ -57,7 +60,7 @@ export function useLayoutPersistence(key: string) {
       // Server can't store it (yet) – the local copy keeps it for this browser.
       setSaveState('local');
     }
-  }, [qc]);
+  }, [qc, token]);
 
   // Initialise once per key when the query settled (success, empty or error).
   const ready = query.isSuccess || query.isError;

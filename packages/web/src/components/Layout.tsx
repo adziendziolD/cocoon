@@ -165,8 +165,9 @@ function AccountRow() {
   const { identity, isAdmin } = useIdentity();
   const signOut = useSignOut();
   const isUser = identity.kind === 'user';
-  const name = isUser ? identityName(identity, '') : (identity.tokenName ?? t('layout.accessKey'));
-  const subtitle = !isUser ? t('layout.accessKey') : isAdmin ? t('users.role.admin') : t('users.role.member');
+  const name = identity.user ? identityName(identity, '') : (identity.tokenName ?? t('layout.accessKey'));
+  const role = isAdmin ? t('users.role.admin') : t('users.role.member');
+  const subtitle = isUser ? role : (identity.user ? t('layout.accessKey') : t('share.installation')) + ' · ' + role;
   return (
     <div className="mb-3 flex items-center gap-1">
       <Link to="/settings/account" title={t('layout.account')} className="flex min-w-0 flex-1 items-center gap-2.5 rounded-lg p-1 hover:bg-surface-2">

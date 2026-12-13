@@ -1,3 +1,4 @@
+import { useIdentity } from '../../lib/identity';
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
@@ -375,6 +376,7 @@ function ProfileForm({
 }) {
   const t = useT();
   const { lang } = useLanguage();
+  const { isAdmin } = useIdentity();
   const [advanced, setAdvanced] = useState(() => !!d.contextWindow || !!d.maxOutputTokens);
   const providerEntries = Object.entries(providers);
   const selectedProviders = d.providers.map((pid) => providers[pid]).filter((p): p is ApiProvider => !!p);
@@ -651,10 +653,10 @@ function ProfileForm({
                 {t('profiles.form.patternsIntro')}
               </p>
               <Field label={t('profiles.form.working')} hint={t('profiles.form.workingHint')}>
-                <Textarea value={d.workingPatterns} onChange={(e) => onChange({ workingPatterns: e.target.value })} rows={3} className="font-mono text-xs" />
+                <Textarea disabled={!isAdmin} value={d.workingPatterns} onChange={(e) => onChange({ workingPatterns: e.target.value })} rows={3} className="font-mono text-xs" />
               </Field>
               <Field label={t('profiles.form.blocked')} hint={t('profiles.form.blockedHint')}>
-                <Textarea value={d.blockedPatterns} onChange={(e) => onChange({ blockedPatterns: e.target.value })} rows={4} className="font-mono text-xs" />
+                <Textarea disabled={!isAdmin} value={d.blockedPatterns} onChange={(e) => onChange({ blockedPatterns: e.target.value })} rows={4} className="font-mono text-xs" />
               </Field>
               <Field label={t('profiles.form.idle')} optional hint={t('profiles.form.idleHint')}>
                 <Textarea value={d.idleForeground} onChange={(e) => onChange({ idleForeground: e.target.value })} rows={2} className="font-mono text-xs" />
