@@ -9,6 +9,7 @@ import type { CodexLogin } from './codex-login.ts';
 import type { EnvService } from './env.ts';
 import type { EgressManager } from './egress.ts';
 import { CocoonError } from './errors.ts';
+import type { JiraService } from './jira.ts';
 import type { IssueService } from './github-issues.ts';
 import type { ImageService } from './images.ts';
 import type { SandboxDriver } from './sandbox/driver.ts';
@@ -60,6 +61,7 @@ export interface RpcContext {
   ports: PortService;
   envs: EnvService;
   issues: IssueService;
+  jira: JiraService;
   schedules: ScheduleService;
   codexLogin: CodexLogin;
 }
@@ -243,6 +245,11 @@ export function createRpc(ctx: RpcContext) {
     'task.get': async (p) => tasks.get(p.taskId),
     'task.create': async (p) => tasks.create(p),
     'task.update': async (p) => tasks.update(p),
+    'jira.status': async () => ctx.jira.status(),
+    'jira.configure': (p, signal) => ctx.jira.configure(p, signal),
+    'jira.disconnect': async (p) => (ctx.jira.disconnect(p.connectionId), ok),
+    'jira.issues': (p, signal) => ctx.jira.list(p, signal),
+    'jira.import_issues': (p, signal) => ctx.jira.import(p, signal),
     'github.issues': async (p) => issues.list(p),
     'github.import_issues': async (p) => issues.import(p),
     'task.delete': async (p) => (await tasks.delete(p.taskId), ok),

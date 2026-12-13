@@ -6,6 +6,13 @@ type Params = Record<string, string | number>;
 /** Server-side messages shown to users (errors, activity log, setup checklist), in both UI languages. */
 export const messages = {
   // errors
+  'error.jiraChanged': { de: 'Die Jira-Verbindung hat sich geändert. Öffne den Import erneut.', en: 'The Jira connection changed. Reopen the import dialog.' },
+  'error.jiraAuth': { de: 'Prüfe E-Mail, API-Token, Token-Typ und Jira-Leserechte.', en: 'Check the email, API token, token type and Jira read permissions.' },
+  'error.jiraSite': { de: 'Die Jira-Cloud-Site wurde nicht gefunden. Prüfe die Adresse.', en: 'Jira Cloud site not found. Check the site address.' },
+  'error.jiraQuery': { de: 'Jira hat die Suche abgelehnt. Prüfe die JQL-Abfrage oder starte die Suche neu.', en: 'Jira rejected the search. Check the JQL query or restart the search.' },
+  'error.jiraRate': { de: 'Zu viele Anfragen an Jira. Versuche es später erneut.', en: 'Too many requests to Jira. Try again later.' },
+  'error.jiraUnavailable': { de: 'Jira ist nicht erreichbar oder hat eine ungültige Antwort geliefert.', en: 'Jira is unreachable or returned an invalid response.' },
+  'error.jiraMissing': { de: 'Ein Vorgang ist nicht mehr verfügbar. Aktualisiere die Suche und wähle erneut.', en: 'An issue is no longer available. Refresh the search and select again.' },
   'error.notFound': { de: '{what} {id} nicht gefunden', en: '{what} {id} not found' },
   'error.unauthorized': { de: 'Ungültiger oder fehlender Zugangs-Token', en: 'Invalid or missing access token' },
   'error.forbidden': { de: 'Dafür fehlt dir die Berechtigung. Frag einen Admin.', en: 'You do not have permission for this. Ask an admin.' },

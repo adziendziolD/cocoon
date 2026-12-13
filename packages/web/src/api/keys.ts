@@ -44,6 +44,7 @@ export const qk = {
   shares: ['shares'] as const,
   sharedTasks: ['shares', 'inbox'] as const,
   recipients: (id: string) => ['shares', 'recipients', id] as const,
+  jiraConnection: ['jira.status'] as const,
   githubIssues: (workspaceId: string) => ['github.issues', workspaceId] as const,
   task: (id: string) => ['task', id] as const,
   /** All scheduled agents; views filter by workspace client-side. */

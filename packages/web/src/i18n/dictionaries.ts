@@ -13,6 +13,7 @@ import * as workflows from './messages/workflows';
 import * as ports from './messages/ports';
 import * as env from './messages/env';
 import * as updates from './messages/updates';
+import * as jira from './messages/jira';
 import * as users from './messages/users';
 import * as schedules from './messages/schedules';
 import type { Messages } from './types';
@@ -39,6 +40,7 @@ export const de = {
   ...env.de,
   ...schedules.de,
   ...users.de,
+  ...jira.de,
 };
 
 export type MessageKey = keyof typeof de;
@@ -61,4 +63,5 @@ export const en: Messages<typeof de> = {
   ...env.en,
   ...schedules.en,
   ...users.en,
+  ...jira.en,
 };

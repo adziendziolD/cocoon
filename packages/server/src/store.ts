@@ -146,6 +146,8 @@ interface State {
   tasks: Record<string, Task>;
   /** Task id → persistent recipient account ids. Kept out of tasks and their execution inputs. */
   shares?: Record<string, string[]>;
+  /** Encrypted separately, never exposed as an agent secret. */
+  jira?: string;
   /** Scheduled agents. */
   schedules: Record<string, Schedule>;
   /** Cockpit layouts by workspace id ("_global" for the overall layout). */
@@ -268,6 +270,15 @@ export class Store {
 
   putSettings(settings: Settings): void {
     this.state.settings = settings;
+    this.flush();
+  }
+
+  jiraConnection(): string | undefined {
+    return this.state.jira ? this.vault.decrypt('integration:jira', this.state.jira) : undefined;
+  }
+
+  putJiraConnection(value: string | undefined): void {
+    this.state.jira = value ? this.vault.encrypt('integration:jira', value) : undefined;
     this.flush();
   }
 

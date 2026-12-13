@@ -694,6 +694,26 @@ pnpm cocoon services attach <sandbox-id> moto       # and gremlin, pg12
   created by running that script once in the sandbox against `localhost:5000`.
 - Database init scripts such as `db_config.sql` are not run: CoCoon gives each sandbox its own database and user (`DATABASE_URL`, …).
 
+## Importing Jira Cloud issues
+
+Choose *Import from Jira* on the task board or in a workspace. The same personal connection is available under
+*Settings → Credentials → Jira Cloud*. Enter your site (for example `https://team.atlassian.net`), Atlassian email
+and [API token](https://support.atlassian.com/atlassian-account/docs/manage-api-tokens-for-your-atlassian-account/).
+For scoped tokens, grant `read:jira-work`. CoCoon looks up the site's [Cloud ID](https://support.atlassian.com/jira/kb/retrieve-my-atlassian-sites-cloud-id/)
+and sends scoped credentials to the Atlassian gateway. Uncheck the scopes option for a classic token.
+
+The picker starts with unresolved issues assigned to you. Enter a key such as `APP-42` or a
+[JQL search](https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-issue-search/#api-rest-api-3-search-jql-post),
+choose the destination workspace and select up to 25 issues across pages. Review descriptions before enabling the queue.
+By default imports land in the backlog. The title, plain-text description, priority and source link travel with the task.
+CoCoon checks access again at import time and skips issues already imported into this workspace, even if a key changed.
+This is a one-time import. Jira receives no updates. Comments, attachments, workflow transitions and Jira Data Center
+are outside this integration.
+
+Each account has a separate encrypted connection. Its token stays out of agent environments, MCP and task shares.
+Disconnecting Jira leaves imported tasks intact. Sharing an imported task exposes its title and description like any
+other task, so check the text for private information before sharing.
+
 ## Orchestration: workspaces, tasks & workflows
 
 The orchestration logic runs **in the server**, so it keeps working when no browser is open and is available to the UI,
@@ -1053,6 +1073,11 @@ pnpm cocoon ws create "Shop" --repo https://github.com/you/shop.git --auto-run -
 pnpm cocoon ws ls | rm <workspace-id> [--delete-sandboxes]
 pnpm cocoon task create <workspace-id> "Add dark mode" -d "Details for the agent" [--agent claude-code | --workflow build-review] [--after <task-id>] [--queue | --start]
 pnpm cocoon task ls [--workspace <id>]
+# Alternatively, connect in Settings. The CLI reads a Jira API token from stdin.
+pnpm cocoon jira connect https://team.atlassian.net me@example.org < /path/to/private/token
+pnpm cocoon jira search <workspace-id> --jql 'project = APP ORDER BY updated DESC'
+pnpm cocoon jira import <workspace-id> 10001 10002          # numeric IDs from the search
+pnpm cocoon jira disconnect
 pnpm cocoon task start | approve | finished | stop | rm <task-id>
 pnpm cocoon task reject <task-id> "Please also add tests"
 pnpm cocoon task plan <task-id> [--agent codex] [--model …]   # plan a backlog task with an agent; answer it with `agent send <planAgentId>`
@@ -1144,6 +1169,7 @@ role may not call the method), `rate_limited` (429, with a `Retry-After` header)
 | Account | `auth.me`, `auth.logout`, `auth.change_password` |
 | Users | `users.list/create/update/reset_password/delete` (admins only) |
 | Workspaces | `workspace.list/get/create/update/delete` |
+| Jira Cloud | `jira.status/configure/disconnect/issues/import_issues` (personal, unavailable over MCP) |
 | Tasks | `task.list/get/create/update/delete/start/approve/reject/stop`, `task.share/unshare/recipients/shared/copy_shared` |
 | Scheduled agents | `schedule.list/get/create/update/delete/run/preview` |
 | Cockpit | `layout.get/save` |

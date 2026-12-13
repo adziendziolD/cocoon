@@ -10,6 +10,7 @@ import { EgressManager } from './egress.ts';
 import { EnvService } from './env.ts';
 import { CocoonError } from './errors.ts';
 import { EventBus } from './events.ts';
+import { JiraService } from './jira.ts';
 import { IssueService } from './github-issues.ts';
 import { t } from './i18n.ts';
 import { ImageService } from './images.ts';
@@ -76,9 +77,10 @@ export function createSpaces(config: Config, backend: SandboxDriver, restart: ()
     const workspaces = new WorkspacesService(store, bus, activity);
     const tasks = new TaskService(store, bus, settings, workspaces, sandboxes, workspace, agents, notifier, log, secrets);
     settings.addGuard((next) => tasks.assertWorkflowsUnused(next.workflows));
+    const jira = new JiraService(store, bus, workspaces, tasks);
     const issues = new IssueService(workspaces, tasks, secrets);
     const schedules = new ScheduleService(store, bus, settings, workspaces, tasks, activity, log);
-    const ctx = { driver, store, settings, secrets, providers, tokens, auth, images, egress, activity, sandboxes, workspace, agents, workspaces, tasks, notifier, services, updates, ports, envs, issues, schedules, codexLogin, sharing, installationEgress: parent?.egress };
+    const ctx = { driver, store, settings, secrets, providers, tokens, auth, images, egress, activity, sandboxes, workspace, agents, workspaces, tasks, notifier, services, updates, ports, envs, issues, jira, schedules, codexLogin, sharing, installationEgress: parent?.egress };
     sharing.register({ store, bus });
     return { ...ctx, bus, rpc: createRpc(ctx) };
   }

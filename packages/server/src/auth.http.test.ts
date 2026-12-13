@@ -618,3 +618,43 @@ describe('personal spaces over HTTP', () => {
     expect(policy().tokens['proxy-' + bob.userId]).toBeDefined();
   });
 });
+
+describe('personal Jira integration over HTTP', () => {
+  it('lets members import without exposing their connection or issue metadata to other spaces', async () => {
+    const remote = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({
+      issues: [{ id: '4711', key: 'SHOP-72', fields: { summary: 'Test import', description: 'Details' } }],
+    }));
+    try {
+      const { call, signUp } = await build();
+      const alice = await signUp('alice');
+      const bob = await signUp('bob', 'admin');
+      const workspaceId = (await call(alice.token, 'workspace.create', { name: 'App' })).result.id;
+      const bobWorkspace = (await call(bob.token, 'workspace.create', { name: 'App' })).result.id;
+      const credentials = { site: 'https://acme.atlassian.net', email: 'alice@example.com', scoped: false, token: 'jira-token-alice', previousId: null };
+      const saved = await call(alice.token, 'jira.configure', credentials);
+      expect(saved.status).toBe(200);
+      expect(JSON.stringify(saved)).not.toContain(credentials.token);
+      expect((await call(alice.token, 'jira.status')).result).toEqual(saved.result);
+      const params = { workspaceId, connectionId: saved.result.id, issueIds: ['4711'] };
+      for (const token of [bob.token, ADMIN_TOKEN]) {
+        expect((await call(token, 'jira.status')).result).toBeNull();
+        expect((await call(token, 'jira.disconnect', params)).status).toBe(409);
+      }
+      expect((await call(bob.token, 'jira.import_issues', { ...params, workspaceId: bobWorkspace })).status).toBe(409);
+      expect((await call(alice.token, 'jira.issues', { ...params, workspaceId: bobWorkspace })).status).toBe(404);
+      expect(remote).toHaveBeenCalledTimes(1);
+      const task = (await call(alice.token, 'jira.import_issues', params)).result.tasks[0];
+      expect(task.jira).toEqual({ site: credentials.site, id: '4711', key: 'SHOP-72' });
+      await call(alice.token, 'task.share', { taskId: task.id, username: 'bob' });
+      const shared = (await call(bob.token, 'task.shared')).result;
+      expect(shared).toHaveLength(1);
+      expect(shared[0].jira).toBeUndefined();
+      expect(JSON.stringify(shared)).not.toContain(credentials.site);
+      expect((await call(alice.token, 'jira.disconnect', params)).status).toBe(200);
+      expect((await call(alice.token, 'jira.status')).result).toBeNull();
+      expect((await call(alice.token, 'task.get', { taskId: task.id })).result.jira).toEqual(task.jira);
+    } finally {
+      remote.mockRestore();
+    }
+  });
+});

@@ -136,6 +136,14 @@ Docker und Podman trennen die Netzwerke und Proxy-Container der Bereiche. Im gem
 und bubblewrap wählt die Sandbox die passende Routentabelle. Der Port-Gateway prüft für Vorschauen eine an die
 Zuordnung gebundene HMAC, bevor er Daten an eine Sandbox weiterleitet.
 
+**Jira Cloud**
+
+`jira.ts` verbindet pro Bereich eine Jira-Cloud-Site. Der Store verschlüsselt die gesamte Verbindung separat mit
+`EnvVault`. Der Token erscheint weder in `secrets.list` noch in Agentenprofilen. Die Suche verwendet die Jira-API v3
+und Cursor-Paginierung. Der Import prüft die Verbindungs-ID, lädt die ausgewählten Vorgänge erneut anhand ihrer
+numerischen IDs und prüft vor dem Anlegen auf Duplikate im Ziel-Workspace. Die Quelle bleibt als `Task.jira` erhalten
+und ist von der Lesefreigabe ausgenommen.
+
 ## 6. Netzwerk & Secrets
 
 | Modus | Umsetzung |
