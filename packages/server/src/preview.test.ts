@@ -38,6 +38,7 @@ async function setup(prefix: string) {
     previewTargetFor: (_r: unknown, session?: string) => (session === 'good' ? appPort : undefined),
     redeemFor: (token: string) => (token === 'link' ? 'good' : undefined),
     linkProblem: () => 'unknown-token',
+    preamble: () => undefined,
     previewSuffix: 'localhost',
   } as unknown as PortService;
   const front = createServer((req, res) => servePreview(ports, req, res, false));

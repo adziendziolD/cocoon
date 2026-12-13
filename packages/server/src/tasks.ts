@@ -41,6 +41,7 @@ export class TaskService {
   /** Tasks being approved right now: publishing is slow, and a second approve must not push and delete the sandbox again. */
   private readonly approving = new Set<string>();
   private scheduling = false;
+  private paused = false;
 
   constructor(
     private readonly store: Store,
@@ -55,6 +56,7 @@ export class TaskService {
     private readonly secrets?: SecretsService,
   ) {
     bus.subscribe((event) => {
+      if (this.paused) return;
       if (event.type === 'agent.updated') this.background(this.onAgentUpdated(event.agent), `following agent ${event.agent.id}`);
       if (event.type === 'workspace.updated') void this.schedule();
       if (event.type === 'agent.removed') this.stopping.delete(event.agentId);
@@ -386,7 +388,7 @@ export class TaskService {
         if (sandbox?.status === 'stopped') await this.sandboxes.start(sandboxId);
         const file = this.reviewFile(task, step);
         const pushes = review.agentPushes && last;
-        const token = pushes ? this.secrets?.resolve('GITHUB_TOKEN') : undefined;
+        const token = pushes ? this.secrets?.githubToken(sandbox ?? { workspaceId: task.workspaceId }) : undefined;
         if (pushes && !token) {
           // Do not let the agent find out the hard way: it was supposed to push, but there is nothing to push with.
           const current = this.store.task(task.id);
@@ -818,6 +820,7 @@ export class TaskService {
   // ── engine ─────────────────────────────────────────────────────────────────
 
   startEngine(): void {
+    this.paused = false;
     // Catch up with agents that changed (or tasks interrupted) while the server was down.
     for (const task of this.store.tasks()) {
       if (task.noteKey === 'note.planStarting') {
@@ -836,6 +839,8 @@ export class TaskService {
   }
 
   stopEngine(): void {
+    this.paused = true;
+    for (const id of this.generations.keys()) this.invalidate(id);
     clearInterval(this.timer);
   }
 
@@ -1277,7 +1282,7 @@ export class TaskService {
   /** Starts queued tasks whose dependencies are done, up to each auto-run workspace's maxParallel. */
   private async schedule(): Promise<void> {
     // Not only for concurrent runs: fail() below asks for a new run, which must not start the tasks of this loop twice.
-    if (this.scheduling) return;
+    if (this.paused || this.scheduling) return;
     this.scheduling = true;
     try {
       for (const workspace of this.workspaces.list()) {

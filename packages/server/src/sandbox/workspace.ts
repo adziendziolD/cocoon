@@ -275,7 +275,7 @@ export class WorkspaceService {
       if (!/already exists/i.test((err as Error).message)) throw err;
       const { remoteUrl } = await this.gitStatus(params.sandboxId, params.repo);
       const repo = remoteUrl && parseGithubRepo(remoteUrl);
-      const token = this.secrets.resolve('GITHUB_TOKEN');
+      const token = this.secrets.githubToken(this.sandboxes.record(params.sandboxId));
       if (!repo || !token) throw err;
       const res = await fetch(`https://api.github.com/repos/${repo.owner}/${repo.repo}/pulls?state=open&head=${repo.owner}:${encodeURIComponent(params.branch)}`, {
         headers: { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json' },

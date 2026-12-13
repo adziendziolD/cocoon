@@ -48,6 +48,23 @@ export class SandboxManager {
     private readonly egress: EgressManager,
   ) {}
 
+  private active = true;
+
+  setActive(active: boolean): void {
+    this.active = active;
+  }
+
+  private assertActive(): void {
+    if (!this.active) throw new CocoonError('unauthorized', t('error.unauthorized'));
+  }
+
+  // The account can be disabled while the driver is starting or bootstrapping a sandbox.
+  private async checkStarted(handle: string): Promise<void> {
+    if (this.active) return;
+    await this.driver.stop(handle);
+    throw new CocoonError('unauthorized', t('error.unauthorized'));
+  }
+
   addHooks(hooks: SandboxHooks): void {
     this.hooks.push(hooks);
   }
@@ -100,6 +117,7 @@ export class SandboxManager {
 
   /** @param internal fields set by CoCoon (not part of the public API). */
   async create(params: MethodParams<'sandbox.create'>, internal: { taskId?: string } = {}): Promise<Sandbox> {
+    this.assertActive();
     const defaults = this.settings.get().sandbox;
     const active = this.store.sandboxes().filter((s) => s.status === 'running' || s.status === 'creating');
     if (active.length >= defaults.maxSandboxes) {
@@ -139,6 +157,8 @@ export class SandboxManager {
     this.save(record);
 
     try {
+      // Personal Docker networks and the credential proxy are created on first use.
+      if (this.store.userId && network !== 'none') await this.egress.ensure();
       const { handle } = await this.driver.create({
         sandboxId: id,
         name: record.name,
@@ -153,12 +173,15 @@ export class SandboxManager {
       });
       record.handle = handle;
       this.save(record);
+      this.assertActive();
       await this.driver.start(handle);
+      await this.checkStarted(handle);
       // Saving the IP updates the proxy policy before the clone goes through it.
       record.ip = network === 'egress' ? await this.driver.address(handle) : undefined;
       this.save(record);
       if (network === 'egress') await this.egress.awaitPolicy();
       await this.bootstrap(handle, record);
+      await this.checkStarted(handle);
       record.status = 'running';
     } catch (err) {
       record.status = 'error';
@@ -175,9 +198,11 @@ export class SandboxManager {
   async start(id: string): Promise<Sandbox> {
     const record = this.record(id);
     if (!record.handle) throw new CocoonError('conflict', t('error.sandboxNoContainer', { name: record.name }));
+    this.assertActive();
     await this.driver.start(record.handle);
-    record.status = 'running';
     record.ip = record.network === 'egress' ? await this.driver.address(record.handle) : undefined;
+    await this.checkStarted(record.handle);
+    record.status = 'running';
     delete record.error;
     this.save(record);
     for (const hooks of this.hooks) await hooks.started?.(record);

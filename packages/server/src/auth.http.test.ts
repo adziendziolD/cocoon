@@ -1,20 +1,15 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import type { WebSocket } from 'ws';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ActivityLog } from './activity.ts';
 import { PasswordHasher } from './auth/password.ts';
-import { AuthService } from './auth/users.ts';
-import { parseTrustProxy } from './config.ts';
-import { EventBus } from './events.ts';
-import { buildHttpServer, type HttpDeps } from './http.ts';
-import { createRpc, type RpcContext } from './rpc.ts';
-import { SecretsService } from './secrets.ts';
-import { SettingsService } from './settings.ts';
-import { Store } from './store.ts';
-import { TokenService } from './tokens.ts';
+import { loadConfig } from './config.ts';
+import { buildHttpServer } from './http.ts';
+import type { SandboxDriver } from './sandbox/driver.ts';
+import type { SandboxRecord } from './store.ts';
+import { createSpaces } from './spaces.ts';
 
 const ADMIN_TOKEN = 'a-long-random-admin-token-for-tests';
 const PASSWORD = 'three small clouds over the harbour';
@@ -40,26 +35,15 @@ afterEach(async () => {
 
 /** The real store, token and auth services and the real RPC layer; only the sandbox side is a stub. */
 async function build(trustProxy: string | undefined = undefined, agents: unknown = {}) {
-  const store = new Store(dir);
-  const bus = new EventBus();
-  const activity = new ActivityLog(bus);
-  const tokens = new TokenService(store, ADMIN_TOKEN);
-  const auth = new AuthService(store, tokens, activity, { sessionIdleMs: 8 * 3_600_000, sessionMaxMs: 7 * 24 * 3_600_000 }, { hasher: new PasswordHasher({ N: 2 ** 10, r: 8, p: 1 }) });
-  const settings = new SettingsService(store, bus, undefined);
-  const secrets = new SecretsService(store);
+  const config = loadConfig({ COCOON_DATA_DIR: dir, COCOON_WEB_DIR: webDir, COCOON_TOKEN: ADMIN_TOKEN, COCOON_TRUST_PROXY: trustProxy });
+  const spaces = createSpaces(config, {} as SandboxDriver, vi.fn(), vi.fn(), { hasher: new PasswordHasher({ N: 2 ** 10, r: 8, p: 1 }) });
+  await spaces.restore();
+  const { auth, spaceFor } = spaces;
+  const { store, bus, tokens, settings, secrets, ports } = spaces.installation;
   secrets.set('ANTHROPIC_API_KEY', 'sk-ant-api03-abcdefghijklmnop');
   settings.update({ notifications: { webhookUrl: WEBHOOK } });
-  const sandboxes = { list: () => [{ id: 'sb_1' }] };
-  const rpc = createRpc({ store, settings, secrets, tokens, auth, activity, sandboxes, workspace: {}, ports: {} } as unknown as RpcContext);
-  const app = await buildHttpServer({
-    config: { webDir, trustProxy: parseTrustProxy(trustProxy) },
-    rpc,
-    bus,
-    auth,
-    agents,
-    workspace: { archive: async () => 'tar' },
-    ports: { previewRoute: () => undefined },
-  } as unknown as HttpDeps);
+  const app = await buildHttpServer({ config, auth, spaceFor, ports });
+  const byToken = (token: string) => spaceFor(auth.authenticate(token)!);
   apps.push(app);
   const call = async (token: string, method: string, params: unknown = {}) => {
     const res = await app.inject({ method: 'POST', url: `/v1/rpc/${method}`, headers: bearer(token), payload: params as object });
@@ -71,9 +55,10 @@ async function build(trustProxy: string | undefined = undefined, agents: unknown
   const signUp = async (username: string, role: 'admin' | 'member' = 'member') => {
     const created = await call(ADMIN_TOKEN, 'users.create', { username, role });
     const res = await post('/v1/auth/setup', { token: created.result.setup.token, password: PASSWORD });
+    Object.assign(byToken(res.json().result.token).agents, agents);
     return { userId: created.result.user.id as string, token: (res.json() as { result: { token: string } }).result.token, setupToken: created.result.setup.token as string };
   };
-  return { app, store, bus, auth, tokens, settings, call, post, signUp };
+  return { app, store, bus, auth, tokens, settings, call, post, signUp, byToken };
 }
 
 describe('signing in over HTTP', () => {
@@ -200,13 +185,12 @@ describe('roles over HTTP', () => {
   it('lets a member work and refuses administration with 403', async () => {
     const { call, signUp } = await build();
     const { token } = await signUp('alice');
-    expect((await call(token, 'sandbox.list')).result).toEqual([{ id: 'sb_1' }]);
+    expect((await call(token, 'sandbox.list')).result).toEqual([]);
     for (const [method, params] of [
-      ['secrets.set', { name: 'X_KEY', value: 'v' }],
-      ['secrets.delete', { name: 'ANTHROPIC_API_KEY' }],
-      ['settings.update', { general: { language: 'en' } }],
-      ['tokens.list', {}],
-      ['tokens.create', { name: 'x' }],
+      ['settings.update', { egress: { credentialProxy: false } }],
+      ['settings.reset', {}],
+      ['providers.test', { provider: { label: 'Local', kind: 'openai', baseUrl: 'http://localhost:80' } }],
+      ['settings.update', { providers: { local: { label: 'Local', kind: 'openai', baseUrl: 'http://localhost:80' } } }],
       ['users.list', {}],
       ['users.create', { username: 'mallory', role: 'admin' }],
       ['update.apply', {}],
@@ -222,19 +206,19 @@ describe('roles over HTTP', () => {
     expect((await call(ADMIN_TOKEN, 'users.list')).status).toBe(200);
   });
 
-  it('refuses a GitHub token other than the default from members, and lets admins choose', async () => {
-    const { call, signUp } = await build();
+  it('lets members store and select personal GitHub credentials', async () => {
+    const { call, signUp, byToken } = await build();
     const { token } = await signUp('alice');
-    const res = await call(token, 'sandbox.update', { sandboxId: 'sb_1', githubToken: 'GITHUB_TOKEN_COMPANY' });
-    expect(res.status).toBe(403);
-    expect(res.error?.code).toBe('forbidden');
-    expect((await call(token, 'workspace.update', { workspaceId: 'w', githubToken: 'GITHUB_TOKEN_COMPANY' })).status).toBe(403);
+    expect((await call(token, 'secrets.set', { name: 'GITHUB_TOKEN_COMPANY', value: 'alice-token' })).status).toBe(200);
+    const ws = await call(token, 'workspace.create', { name: 'App', githubToken: 'GITHUB_TOKEN_COMPANY' });
+    expect(byToken(token).secrets.githubToken({ workspaceId: ws.result.id })).toBe('alice-token');
+    expect((await call(ADMIN_TOKEN, 'workspace.get', { workspaceId: ws.result.id })).status).toBe(404);
   });
 
   it('refuses before the parameters are looked at, so a member learns nothing about the method', async () => {
     const { call, signUp } = await build();
     const { token } = await signUp('alice');
-    const res = await call(token, 'secrets.set', { definitely: 'wrong' });
+    const res = await call(token, 'users.create', { definitely: 'wrong' });
     expect(res.status).toBe(403);
     expect(JSON.stringify(res.error)).not.toContain('name');
   });
@@ -245,11 +229,11 @@ describe('roles over HTTP', () => {
     expect((await call(token, 'does.not.exist')).status).toBe(404);
   });
 
-  it('shows a member the names of the credentials but not their values, and no webhook', async () => {
+  it('never inherits installation credentials or webhooks', async () => {
     const { call, signUp } = await build();
     const { token } = await signUp('alice');
     const secrets = (await call(token, 'secrets.list')).result as Array<{ name: string; preview?: string; updatedAt?: string }>;
-    expect(secrets.find((s) => s.name === 'ANTHROPIC_API_KEY')).toEqual({ name: 'ANTHROPIC_API_KEY', set: true, source: 'store' });
+    expect(secrets.find((s) => s.name === 'ANTHROPIC_API_KEY')).toEqual({ name: 'ANTHROPIC_API_KEY', set: false });
     expect(JSON.stringify(secrets)).not.toContain('sk-ant');
     const settings = JSON.stringify((await call(token, 'settings.get')).result);
     expect(settings).not.toContain('very-secret');
@@ -271,10 +255,10 @@ describe('roles over HTTP', () => {
     expect((await call(alice.token, 'users.list')).status).toBe(401);
   });
 
-  it('downloads archives with a session token in the query, like with other tokens', async () => {
+  it('checks the personal store before serving archives', async () => {
     const { app, signUp } = await build();
     const { token } = await signUp('alice');
-    expect((await app.inject({ method: 'GET', url: `/v1/sandboxes/sb_1/archive?token=${token}` })).statusCode).toBe(200);
+    expect((await app.inject({ method: 'GET', url: `/v1/sandboxes/sb_1/archive?token=${token}` })).statusCode).toBe(404);
     expect((await app.inject({ method: 'GET', url: '/v1/sandboxes/sb_1/archive?token=ccs_nope' })).statusCode).toBe(401);
   });
 });
@@ -404,16 +388,16 @@ describe('sockets', () => {
     const { token } = await signUp('alice');
     const ws = await app.injectWS(`/v1/ws?token=${token}`);
     const { messages } = listen(ws);
-    ws.send(JSON.stringify({ id: 1, method: 'secrets.set', params: { name: 'X_KEY', value: 'v' } }));
+    ws.send(JSON.stringify({ id: 1, method: 'users.list', params: {} }));
     ws.send(JSON.stringify({ id: 2, method: 'sandbox.list' }));
     await until(() => messages.length >= 2);
     expect(messages.find((m) => m.id === 1)?.error?.code).toBe('forbidden');
-    expect(messages.find((m) => m.id === 2)?.result).toEqual([{ id: 'sb_1' }]);
+    expect(messages.find((m) => m.id === 2)?.result).toEqual([]);
     ws.close();
   });
 
   it('send members only the events they may see', async () => {
-    const { app, bus, signUp, settings } = await build();
+    const { app, bus, signUp, settings, byToken } = await build();
     await app.ready();
     const { token } = await signUp('alice');
     const memberWs = await app.injectWS(`/v1/ws?token=${token}`);
@@ -428,11 +412,13 @@ describe('sockets', () => {
     settings.update({ general: { language: 'en' } });
     bus.publish({ type: 'task.deleted', taskId: 't_1', workspaceId: 'ws_1' });
 
+    byToken(token).bus.publish({ type: 'task.deleted', taskId: 'own', workspaceId: 'private' });
     await until(() => member.messages.some((m) => m.event?.type === 'task.deleted') && admin.messages.some((m) => m.event?.type === 'task.deleted'));
     const types = (messages: Array<Record<string, any>>) => messages.filter((m) => m.event).map((m) => m.event.type as string);
     expect(types(admin.messages)).toEqual(['update.progress', 'image.build', 'settings.updated', 'task.deleted']);
-    expect(types(member.messages)).toEqual(['settings.updated', 'task.deleted']);
-    // The settings event reaches the member without the webhook.
+    expect(types(member.messages)).toEqual(['task.deleted']);
+    expect(JSON.stringify(member.messages)).not.toContain('t_1');
+    expect(JSON.stringify(admin.messages)).not.toContain('private');
     expect(JSON.stringify(member.messages)).not.toContain('very-secret');
     expect(JSON.stringify(admin.messages)).toContain('very-secret');
     memberWs.close();
@@ -479,7 +465,7 @@ describe('MCP', () => {
     };
     const allowed = await call('sandbox_list');
     expect(allowed.isError).toBeUndefined();
-    expect(JSON.parse(allowed.content[0]!.text)).toEqual([{ id: 'sb_1' }]);
+    expect(JSON.parse(allowed.content[0]!.text)).toEqual([]);
     const refused = await call('update_status');
     expect(refused.isError).toBe(true);
     expect(refused.content[0]!.text).toContain('unknown tool');
@@ -490,5 +476,145 @@ describe('MCP', () => {
     const address = await app.listen({ host: '127.0.0.1', port: 0 });
     const res = await fetch(`${address}/mcp`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
     expect(res.status).toBe(401);
+  });
+});
+
+describe('personal spaces over HTTP', () => {
+  it('keeps credentials, profile defaults, GitHub choices and Codex logins private across restarts', async () => {
+    const { call, byToken, signUp } = await build();
+    const alice = await signUp('alice');
+    const bob = await signUp('bob', 'admin');
+    const jwt = (claims: object) => 'h.' + Buffer.from(JSON.stringify(claims)).toString('base64url') + '.s';
+    const workspaces = new Map<string, string>();
+    for (const { token, userId } of [alice, bob]) {
+      const login = { tokens: {
+        id_token: jwt({ email: userId + '@example.org' }), access_token: jwt({ exp: Date.now() / 1000 + 500000 }),
+        account_id: userId, refresh_token: 'refresh-' + userId,
+      } };
+      expect((await call(token, 'secrets.set', { name: 'CODEX_AUTH_JSON', value: JSON.stringify(login) })).status).toBe(200);
+      await call(token, 'secrets.set', { name: 'GITHUB_TOKEN_WORK', value: 'work-' + userId });
+      const ws = await call(token, 'workspace.create', { name: 'App', githubToken: 'GITHUB_TOKEN_WORK' });
+      workspaces.set(userId, ws.result.id);
+      expect((await call(token, 'settings.update', { git: { authorName: userId } })).status).toBe(200);
+      expect(byToken(token).secrets.resolve('ANTHROPIC_API_KEY')).toBeUndefined();
+      expect(byToken(token).secrets.resolve('PATH')).toBeUndefined();
+    }
+    await call(bob.token, 'settings.update', { status: { pollIntervalMs: 2345 } });
+    const restarted = await build();
+    for (const { token, userId } of [alice, bob]) {
+      const space = restarted.byToken(token);
+      expect(space.settings.get().git.authorName).toBe(userId);
+      expect(space.settings.get().status.pollIntervalMs).toBe(2345);
+      expect((await space.codexLogin.current())?.tokens.refresh_token).toBe('refresh-' + userId);
+      expect(space.secrets.githubToken({ workspaceId: workspaces.get(userId) })).toBe('work-' + userId);
+      expect(space.store.workspaces().map((w) => w.id)).toEqual([workspaces.get(userId)]);
+      expect((await restarted.call(token, 'secrets.list')).result).toContainEqual(expect.objectContaining({ preview: expect.stringContaining(userId + '@example.org') }));
+    }
+    expect(restarted.store.workspaces()).toEqual([]);
+  });
+
+  it('binds personal API tokens to the account, even for admins, and revokes them on role changes or suspension', async () => {
+    const { call, signUp } = await build();
+    const alice = await signUp('alice');
+    const bob = await signUp('bob', 'admin');
+    const { token, info } = (await call(alice.token, 'tokens.create', { name: 'cli' })).result;
+    expect((await call(token, 'auth.me')).result).toMatchObject({ kind: 'token', role: 'member', user: { id: alice.userId } });
+    expect((await call(token, 'users.list')).status).toBe(403);
+    const ws = (await call(token, 'workspace.create', { name: 'My project' })).result;
+    expect((await call(alice.token, 'workspace.list')).result).toEqual([ws]);
+    for (const other of [bob.token, ADMIN_TOKEN]) {
+      expect((await call(other, 'tokens.list')).result).not.toContainEqual(expect.objectContaining({ id: info.id }));
+      expect((await call(other, 'tokens.revoke', { id: info.id })).status).toBe(404);
+      expect((await call(other, 'workspace.list')).result).toEqual([]);
+    }
+    const bobKey = (await call(bob.token, 'tokens.create', { name: 'cli' })).result.token;
+    await call(ADMIN_TOKEN, 'users.update', { userId: bob.userId, role: 'member' });
+    await call(ADMIN_TOKEN, 'users.update', { userId: alice.userId, disabled: true });
+    for (const key of [token, bobKey]) expect((await call(key, 'auth.me')).status).toBe(401);
+  });
+
+  it('shares only selected fields, enforces ownership on all access to originals and copies only into the recipient’s backlog', async () => {
+    const { call, signUp, byToken } = await build();
+    const alice = await signUp('alice');
+    const bob = await signUp('bob');
+    const carol = await signUp('carol', 'admin');
+    const workspaceId = (await call(alice.token, 'workspace.create', { name: 'Private' })).result.id;
+    const dest = (await call(bob.token, 'workspace.create', { name: 'Other' })).result.id;
+    const taskId = (await call(alice.token, 'task.create', { workspaceId, title: 'Share this', description: 'First', priority: 'high' })).result.id;
+    const attachment = await call(alice.token, 'task.add_attachment', { taskId, name: 'private.md', content: Buffer.from('not shared').toString('base64') });
+    const attachmentId = attachment.result.attachments[0].id;
+    const share = (username: string) => call(alice.token, 'task.share', { username, taskId });
+    expect((await share('alice')).status).toBe(400);
+    expect((await share('unknown')).status).toBe(400);
+    const notifications: unknown[] = [];
+    byToken(bob.token).bus.subscribe((event) => notifications.push(event));
+    expect((await share('BOB')).status).toBe(200);
+    expect((await share('bob')).status).toBe(200);
+    expect((await call(alice.token, 'task.recipients', { taskId })).result).toEqual(['bob']);
+    expect((await call(bob.token, 'task.list')).result).toEqual([]);
+    expect((await call(carol.token, 'task.shared')).result).toEqual([]);
+    expect((await call(ADMIN_TOKEN, 'task.shared')).result).toEqual([]);
+    for (const method of ['task.get', 'task.update', 'task.delete', 'task.start', 'task.attachment', 'task.recipients', 'task.share']) {
+      const denied = await call(bob.token, method, { taskId, attachmentId, title: 'Overwrite', username: 'carol' });
+      expect(denied.status, method).toBe(404);
+    }
+    await call(alice.token, 'task.update', { taskId, description: 'Updated' });
+    expect(notifications.length).toBeGreaterThan(0);
+    expect(notifications.every((item) => JSON.stringify(item) === '{"type":"task.shares_changed"}')).toBe(true);
+    const inbox = (await call(bob.token, 'task.shared')).result;
+    expect(inbox).toEqual([{ id: taskId, owner: 'alice', title: 'Share this', description: 'Updated', priority: 'high', status: 'backlog', updatedAt: expect.any(String) }]);
+    const api = (await build()).call;
+    expect((await api(bob.token, 'task.shared')).result).toEqual(inbox);
+    expect((await api(bob.token, 'task.copy_shared', { taskId, workspaceId })).status).toBe(404);
+    const copied = (await api(bob.token, 'task.copy_shared', { taskId, workspaceId: dest })).result;
+    expect(copied.id).not.toBe(taskId);
+    expect(copied).toMatchObject({ workspaceId: dest, title: 'Share this', priority: 'high', description: 'Updated', status: 'backlog' });
+    expect(copied.attachments ?? []).toEqual([]);
+    await api(alice.token, 'task.unshare', { taskId, username: 'bob' });
+    expect((await api(bob.token, 'task.shared')).result).toEqual([]);
+    expect((await api(bob.token, 'task.copy_shared', { taskId, workspaceId: dest })).status).toBe(404);
+    expect((await api(bob.token, 'task.get', { taskId: copied.id })).result).toEqual(copied);
+    await api(alice.token, 'task.share', { taskId, username: 'bob' });
+    await api(alice.token, 'workspace.delete', { workspaceId });
+    expect((await api(bob.token, 'task.shared')).result).toEqual([]);
+  });
+
+  it('suspends outgoing shares and never reuses a grant or data directory for a new account with the same name', async () => {
+    const { call, signUp } = await build();
+    const alice = await signUp('alice');
+    const bob = await signUp('bob');
+    const workspaceId = (await call(alice.token, 'workspace.create', { name: 'Private' })).result.id;
+    await call(bob.token, 'workspace.create', { name: 'Old' });
+    const taskId = (await call(alice.token, 'task.create', { workspaceId, title: 'Private' })).result.id;
+    await call(alice.token, 'task.share', { taskId, username: 'bob' });
+    await call(ADMIN_TOKEN, 'users.update', { userId: alice.userId, disabled: true });
+    expect((await call(bob.token, 'task.shared')).result).toEqual([]);
+    await call(ADMIN_TOKEN, 'users.update', { userId: alice.userId, disabled: false });
+    expect((await call(bob.token, 'task.shared')).result).toHaveLength(1);
+    await call(ADMIN_TOKEN, 'users.delete', { userId: bob.userId });
+    const newBob = await signUp('bob');
+    expect(newBob.userId).not.toBe(bob.userId);
+    expect((await call(newBob.token, 'task.shared')).result).toEqual([]);
+    expect((await call(newBob.token, 'workspace.list')).result).toEqual([]);
+  });
+
+  it('selects separate credential tables on a shared process proxy and withdraws disabled accounts', async () => {
+    const { call, byToken, signUp } = await build();
+    const alice = await signUp('alice');
+    const bob = await signUp('bob');
+    for (const { token, userId } of [alice, bob]) {
+      const space = byToken(token);
+      space.store.putSandbox({ id: 'sb_' + userId, network: 'egress', status: 'running', grants: ['openai'], proxyToken: 'proxy-' + userId } as SandboxRecord);
+      space.secrets.set('OPENAI_API_KEY', 'openai-' + userId);
+    }
+    const policy = () => JSON.parse(readFileSync(join(dir, 'egress/policy.json'), 'utf8'));
+    for (const { userId } of [alice, bob]) {
+      const table = policy().tokens['proxy-' + userId].space;
+      expect(policy().spaces[table].routes.openai.secrets.OPENAI_API_KEY).toBe('openai-' + userId);
+    }
+    await call(ADMIN_TOKEN, 'users.update', { userId: alice.userId, disabled: true });
+    expect(policy().tokens['proxy-' + alice.userId]).toBeUndefined();
+    expect(policy().spaces[alice.userId]).toBeUndefined();
+    expect(policy().tokens['proxy-' + bob.userId]).toBeDefined();
   });
 });

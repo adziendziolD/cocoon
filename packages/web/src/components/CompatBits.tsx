@@ -1,3 +1,4 @@
+import { useIdentity } from '../lib/identity';
 import { ADAPTERS, type AgentTool, type ApiProvider, type ApiStyle } from '@cocoon/protocol';
 import { Check, HelpCircle, Repeat, X } from 'lucide-react';
 import { useImages } from '../api/queries';
@@ -104,8 +105,10 @@ export function compatProblem(t: TFunction, pc: ProfileCompat, providers: Record
 
 /** Installs one more agent CLI into the toolbox (keeps the ones already installed). */
 export function InstallToolButton({ tool, size }: { tool: AgentTool; size?: 'sm' }) {
+  const { isAdmin } = useIdentity();
   const t = useT();
   const images = useImages();
+  if (!isAdmin) return null;
   const current = installedTools(images.data) ?? [];
   return (
     <BuildImageButton

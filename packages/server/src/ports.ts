@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { networkInterfaces } from 'node:os';
 import { join } from 'node:path';
@@ -108,9 +108,13 @@ export class PortService {
   private readonly previewPorts: number[];
   private readonly sharePorts: number[];
   private readonly dir: string;
+  /** One host port allocator and gateway. Each account owns its sandbox lookups, events and activity. */
+  private readonly spaces = new Set<PortService>();
+  private readonly gatewayKey = randomBytes(32);
+  private active = true;
   private readonly listening = new Map<string, Listening[]>();
   private readonly links = new Map<string, { sandboxId: string; port: number; expires: number; session?: string; graceUntil?: number }>();
-  private readonly sessions = new Map<string, { host: string; expires: number }>();
+  private readonly sessions = new Map<string, { host: string; sandboxId: string; expires: number }>();
   private timer?: NodeJS.Timeout;
   private polling = false;
   /** Tail of the queue of writeMapping() runs. */
@@ -124,12 +128,18 @@ export class PortService {
     private readonly bus: EventBus,
     private readonly activity: ActivityLog,
     private readonly log: (msg: string, err?: unknown) => void,
+    private readonly gateway?: PortService,
   ) {
+    if (gateway) {
+      gateway.spaces.add(this);
+      this.links = gateway.links;
+      this.sessions = gateway.sessions;
+    }
     this.enabled = config.ports.enabled && (driver instanceof DockerDriver || driver instanceof KubernetesDriver);
     this.previewPorts = parseRange(config.ports.previewRange);
     // Kubernetes: sharing a port with the network would need a Service per port; only previews (through cocoond) for now.
     this.sharePorts = config.ports.shareBind && !(driver instanceof KubernetesDriver) ? parseRange(config.ports.shareRange) : [];
-    this.dir = join(store.dataDir, 'ports');
+    this.dir = gateway?.dir ?? join(store.dataDir, 'ports');
     if (!this.enabled) return;
     mkdirSync(this.dir, { recursive: true, mode: 0o755 });
     sandboxes.addHooks({
@@ -162,11 +172,35 @@ export class PortService {
     return this.config.ports.previewDomain ?? 'localhost';
   }
 
+  setActive(active: boolean): void {
+    this.active = active;
+    if (!active) {
+      for (const [key, link] of this.links) {
+        if (this.store.sandbox(link.sandboxId)) this.links.delete(key);
+      }
+      for (const [key, session] of this.sessions) {
+        if (this.store.sandbox(session.sandboxId)) this.sessions.delete(key);
+      }
+    }
+    void this.writeMapping().catch((err) => this.log('port mapping failed', err));
+  }
+
+  dispose(): void {
+    this.stop();
+    this.gateway?.spaces.delete(this);
+    this.setActive(false);
+  }
+
+  private allSpaces(): PortService[] {
+    const root = this.gateway ?? this;
+    return [root, ...root.spaces];
+  }
+
   /** Starts the gateway and the port detection. */
   async start(): Promise<void> {
     if (!this.enabled) return;
     if (this.pathModeEnabled) this.log(`${PREVIEW_PATH_MODE_ENV}=1: path-based previews share the admin origin (responses are sandboxed, cookies stripped); prefer COCOON_PREVIEW_DOMAIN`);
-    await this.ensureGateway();
+    if (!this.gateway) await this.ensureGateway();
     await this.writeMapping();
     this.timer = setInterval(() => void this.poll(), POLL_MS);
     this.timer.unref();
@@ -264,7 +298,7 @@ export class PortService {
       return undefined;
     }
     const session = randomBytes(24).toString('base64url');
-    this.sessions.set(session, { host: previewLabel(link.sandboxId, link.port), expires: now + SESSION_TTL_MS });
+    this.sessions.set(session, { sandboxId: link.sandboxId, host: previewLabel(link.sandboxId, link.port), expires: now + SESSION_TTL_MS });
     link.session = session;
     link.graceUntil = now + LINK_GRACE_MS;
     return session;
@@ -286,7 +320,24 @@ export class PortService {
   previewTargetFor(target: { sandboxId: string; port: number } | undefined, session: string | undefined): number | undefined {
     const entry = session ? this.sessions.get(session) : undefined;
     if (!target || !entry || entry.expires < Date.now() || entry.host !== previewLabel(target.sandboxId, target.port)) return undefined;
-    return this.store.sandbox(target.sandboxId)?.ports?.find((p) => p.port === target.port)?.hostPort;
+    return this.targetPort(target)?.hostPort;
+  }
+
+  private targetPort(target: { sandboxId: string; port: number }): OpenPort | undefined {
+    for (const space of this.allSpaces()) {
+      if (!space.active) continue;
+      const record = space.store.sandbox(target.sandboxId);
+      if (record) return record.ports?.find((p) => p.port === target.port);
+    }
+    return undefined;
+  }
+
+  // The gateway joins multiple networks. A direct TCP connection from a sandbox must
+  // never bypass the preview login. Bind the preamble to this mapping, even on port reuse.
+  preamble(target: { sandboxId: string; port: number }): Buffer | undefined {
+    const entry = this.targetPort(target);
+    if (entry?.mode !== 'preview') return undefined;
+    return createHmac('sha256', this.gatewayKey).update(JSON.stringify([target.sandboxId, target.port, entry.openedAt])).digest();
   }
 
   isPreviewHost(host: string | undefined): boolean {
@@ -312,7 +363,7 @@ export class PortService {
 
   private allocate(mode: PortMode): number {
     const range = mode === 'shared' ? this.sharePorts : this.previewPorts;
-    const used = new Set(this.store.sandboxes().flatMap((s) => (s.ports ?? []).map((p) => p.hostPort)));
+    const used = new Set(this.allSpaces().flatMap((space) => space.store.sandboxes()).flatMap((s) => (s.ports ?? []).map((p) => p.hostPort)));
     const free = range.find((p) => !used.has(p));
     if (free === undefined) throw new CocoonError('conflict', t('error.portRangeFull', { range: mode === 'shared' ? this.config.ports.shareRange : this.config.ports.previewRange }));
     return free;
@@ -330,7 +381,7 @@ export class PortService {
 
   /** Reads the listening ports of all running sandboxes and reports changes. */
   private async poll(): Promise<void> {
-    if (this.polling) return;
+    if (!this.active || this.polling) return;
     this.polling = true;
     try {
       const running = this.store.sandboxes().filter((s) => s.status === 'running' && s.handle);
@@ -352,6 +403,7 @@ export class PortService {
 
   /** Writes host port → sandbox address for every opened port of a running sandbox (read by the gateway). */
   writeMapping(without?: string): Promise<void> {
+    if (this.gateway) return this.gateway.writeMapping(without);
     // One at a time, in the order requested: a slow earlier run must not finish last and overwrite a newer mapping.
     const run = this.mappingWrites.then(() => this.buildMapping(without));
     this.mappingWrites = run.catch(() => undefined);
@@ -360,12 +412,18 @@ export class PortService {
 
   private async buildMapping(without?: string): Promise<void> {
     if (!this.enabled) return;
-    const mapping: Record<string, { host: string; port: number }> = {};
-    for (const record of this.store.sandboxes()) {
-      if (record.id === without || record.status !== 'running' || !record.handle || !record.ports?.length) continue;
-      const host = await this.address(record).catch(() => undefined);
-      if (!host) continue;
-      for (const p of record.ports) mapping[String(p.hostPort)] = { host, port: p.port };
+    const mapping: Record<string, { host: string; port: number; preamble?: string }> = {};
+    for (const space of this.allSpaces()) {
+      if (!space.active) continue;
+      for (const record of space.store.sandboxes()) {
+        if (record.id === without || record.status !== 'running' || !record.handle || !record.ports?.length) continue;
+        const host = await space.address(record).catch(() => undefined);
+        if (!host) continue;
+        for (const p of record.ports) {
+          const preamble = this.preamble({ sandboxId: record.id, port: p.port })?.toString('hex');
+          mapping[String(p.hostPort)] = { host, port: p.port, preamble };
+        }
+      }
     }
     const file = join(this.dir, 'ports.json');
     writeFileSync(`${file}.tmp`, JSON.stringify(mapping), { mode: 0o644 });
@@ -375,9 +433,11 @@ export class PortService {
   /** Address of a sandbox on a network the gateway is attached to: the internal network, else the default bridge. */
   private async address(record: SandboxRecord): Promise<string | undefined> {
     if (this.driver instanceof KubernetesDriver) return this.driver.address(record.handle!);
-    const docker = (this.driver as DockerDriver).docker;
-    const networks = (await docker.getContainer(record.handle!).inspect()).NetworkSettings.Networks;
-    return networks[INTERNAL_NETWORK]?.IPAddress || Object.values(networks).find((n) => n.IPAddress)?.IPAddress || undefined;
+    const driver = this.driver as DockerDriver;
+    const network = record.network === 'open' ? driver.openNetwork : driver.internalNetwork;
+    if (driver.userId) await driver.connectNetwork(GATEWAY_CONTAINER, network);
+    const networks = (await driver.docker.getContainer(record.handle!).inspect()).NetworkSettings.Networks;
+    return networks[network]?.IPAddress || (!driver.userId && record.network === 'open' ? networks.podman?.IPAddress : undefined);
   }
 
   private async writeNotes(record: SandboxRecord): Promise<void> {

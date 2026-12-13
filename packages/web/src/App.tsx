@@ -5,7 +5,7 @@ import { AdminOnly } from './components/AdminOnly';
 import { Layout } from './components/Layout';
 import { ErrorState, LoadingState } from './components/States';
 import { getPendingSetup, getToken, subscribeToken } from './lib/auth';
-import { IdentityProvider, useIdentity } from './lib/identity';
+import { IdentityProvider } from './lib/identity';
 import { ActivityPage } from './pages/ActivityPage';
 import { AgentDetailPage } from './pages/AgentDetailPage';
 import { AgentsPage } from './pages/AgentsPage';
@@ -58,12 +58,6 @@ function SignedIn() {
   );
 }
 
-/** The first settings page: admins start with the credentials, members with their account. */
-function SettingsHome() {
-  const { isAdmin } = useIdentity();
-  return <Navigate to={isAdmin ? 'secrets' : 'account'} replace />;
-}
-
 function Pages() {
   return (
     <BrowserRouter>
@@ -82,25 +76,25 @@ function Pages() {
           <Route path="sandboxes" element={<SandboxesPage />} />
           <Route path="sandboxes/:sandboxId" element={<SandboxDetailPage />} />
           <Route path="sandboxes/:sandboxId/:tab" element={<SandboxDetailPage />} />
-          <Route path="agents" element={<AgentsPage />} />
           <Route path="agents/:agentId" element={<AgentDetailPage />} />
           <Route path="activity" element={<ActivityPage />} />
           <Route path="settings" element={<SettingsLayout />}>
-            <Route index element={<SettingsHome />} />
+            <Route index element={<Navigate to="secrets" replace />} />
             <Route path="account" element={<AccountSettings />} />
+            <Route path="general" element={<GeneralSettings />} />
+            <Route path="secrets" element={<SecretsSettings />} />
+        <Route path="agents" element={<AgentsPage />} />
+            <Route path="providers" element={<ProvidersSettings />} />
+            <Route path="workflows" element={<WorkflowsSettings />} />
+            <Route path="notifications" element={<NotificationsSettings />} />
+            <Route path="access" element={<AccessSettings />} />
+            <Route path="advanced" element={<AdvancedSettings />} />
             <Route element={<AdminOnly />}>
-              <Route path="general" element={<GeneralSettings />} />
-              <Route path="secrets" element={<SecretsSettings />} />
-              <Route path="providers" element={<ProvidersSettings />} />
               <Route path="agents" element={<AgentProfilesSettings />} />
-              <Route path="workflows" element={<WorkflowsSettings />} />
               <Route path="sandbox" element={<SandboxDefaultsSettings />} />
               <Route path="services" element={<ServicesSettings />} />
               <Route path="network" element={<NetworkSettings />} />
-              <Route path="notifications" element={<NotificationsSettings />} />
               <Route path="users" element={<UsersSettings />} />
-              <Route path="access" element={<AccessSettings />} />
-              <Route path="advanced" element={<AdvancedSettings />} />
               <Route path="updates" element={<UpdatesSettings />} />
             </Route>
           </Route>

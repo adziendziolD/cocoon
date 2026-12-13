@@ -13,6 +13,7 @@ export class SettingsService {
     private readonly store: Store,
     private readonly bus: EventBus,
     seed: unknown,
+    private readonly installation?: SettingsService,
   ) {
     const seedObject = (seed ?? {}) as { agents?: Record<string, unknown> };
     // Seed profiles extend the built-in ones instead of replacing them.
@@ -33,26 +34,29 @@ export class SettingsService {
   }
 
   get(): Settings {
-    return this.current;
+    if (!this.installation) return this.current;
+    // Inherit only machine policy. Seed profiles, providers, git identity and webhooks can carry credentials.
+    const { sandbox, egress, status } = this.installation.get();
+    return { ...this.current, sandbox, egress, status };
   }
 
   update(patch: MethodParams<'settings.update'>): Settings {
-    const next = structuredClone(this.current) as Record<Section, unknown>;
+    const next = structuredClone(this.get()) as Record<Section, unknown>;
     for (const [section, value] of Object.entries(patch) as [Section, unknown][]) {
       if (value === undefined) continue;
       next[section] = section === 'agents' || section === 'providers' || section === 'workflows' ? value : { ...(next[section] as object), ...(value as object) };
     }
     // Resource limits are merged per field, so changing only the CPUs keeps the memory limit.
     if (patch.sandbox?.resources) {
-      (next.sandbox as Settings['sandbox']).resources = { ...this.current.sandbox.resources, ...patch.sandbox.resources };
+      (next.sandbox as Settings['sandbox']).resources = { ...this.get().sandbox.resources, ...patch.sandbox.resources };
     }
-    return this.replace(Settings.parse(next));
+    return this.replace(Settings.parse(next), Object.keys(patch));
   }
 
   reset(section?: Section): Settings {
-    if (!section) return this.replace(Settings.parse({}));
+    if (!section) return this.replace(Settings.parse({}), Object.keys(this.current));
     const defaults = Settings.parse({});
-    return this.replace({ ...this.current, [section]: defaults[section] });
+    return this.replace({ ...this.get(), [section]: defaults[section] }, [section]);
   }
 
   /** Registers a check that may veto new settings by throwing (e.g. dropping a workflow that is still in use). */
@@ -60,11 +64,19 @@ export class SettingsService {
     this.guards.push(guard);
   }
 
-  private replace(settings: Settings): Settings {
+  publish(): void {
+    this.bus.publish({ type: 'settings.updated', settings: this.get() });
+  }
+
+  private replace(settings: Settings, changed: string[]): Settings {
     for (const guard of this.guards) guard(settings);
+    if (this.installation) {
+      const policy = Object.fromEntries(changed.filter((key) => ['sandbox', 'egress', 'status'].includes(key)).map((key) => [key, settings[key as Section]]));
+      if (Object.keys(policy).length) this.installation.update(policy);
+    }
     this.current = settings;
     this.store.putSettings(settings);
-    this.bus.publish({ type: 'settings.updated', settings });
-    return settings;
+    this.publish();
+    return this.get();
   }
 }

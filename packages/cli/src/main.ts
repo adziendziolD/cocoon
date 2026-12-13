@@ -362,6 +362,17 @@ tasks
     print(o.start ? await c.call('task.start', { taskId: task.id }) : task);
   });
 tasks.command('get <taskId>').action(async (taskId) => print(await client().call('task.get', { taskId })));
+tasks.command('share <taskId> <username>').description('share task text, status and priority').action(async (taskId, username) =>
+  print(await client().call('task.share', { taskId, username })),
+);
+tasks.command('unshare <taskId> <username>').description('revoke access to the original').action(async (taskId, username) =>
+  print(await client().call('task.unshare', { taskId, username })),
+);
+tasks.command('recipients <taskId>').action(async (taskId) => print(await client().call('task.recipients', { taskId })));
+tasks.command('shared').description('tasks shared with me').action(async () => print(await client().call('task.shared', {})));
+tasks.command('copy-shared <taskId> <workspaceId>').description('copy a shared task into my backlog').action(async (taskId, workspaceId) =>
+  print(await client().call('task.copy_shared', { taskId, workspaceId })),
+);
 tasks.command('start <taskId>').action(async (taskId) => print(await client().call('task.start', { taskId })));
 tasks.command('approve <taskId>').action(async (taskId) => print(await client().call('task.approve', { taskId })));
 tasks.command('reject <taskId> <feedback>').action(async (taskId, feedback) => print(await client().call('task.reject', { taskId, feedback })));

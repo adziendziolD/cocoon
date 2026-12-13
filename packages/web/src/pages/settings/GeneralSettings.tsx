@@ -1,3 +1,4 @@
+import { useIdentity } from '../../lib/identity';
 import { useEffect, useState } from 'react';
 import type { Language } from '@cocoon/protocol';
 import { Languages, Monitor, Server, Wand2 } from 'lucide-react';
@@ -22,25 +23,28 @@ export function GeneralSettings() {
   const [draft, setDraft] = useState<Language>(serverLang);
   useEffect(() => setDraft(serverLang), [serverLang]);
   const save = useSaveSettings(t('general.serverSaved'));
+  const { isAdmin } = useIdentity();
   const startOnboarding = useStartOnboarding();
   const completedAt = settings.data?.general.onboardingCompletedAt;
 
   return (
     <div className="space-y-6">
-      <Card className="border-accent/30 bg-accent-soft/40">
-        <CardBody className="flex flex-wrap items-start gap-4">
-          <Wand2 className="mt-0.5 size-5 text-accent" />
-          <div className="min-w-0 flex-1">
-            <h2 className="text-[15px] font-semibold text-fg">{t('onboarding.settings.title')}</h2>
-            <p className="mt-0.5 text-sm text-fg-muted">
-              {completedAt ? t('onboarding.settings.descriptionDone', { date: formatDateTime(completedAt) }) : t('onboarding.settings.description')}
-            </p>
-          </div>
-          <Button variant="primary" icon={<Wand2 className="size-4" />} onClick={startOnboarding}>
-            {t('onboarding.run')}
-          </Button>
-        </CardBody>
-      </Card>
+      {isAdmin && (
+        <Card className="border-accent/30 bg-accent-soft/40">
+          <CardBody className="flex flex-wrap items-start gap-4">
+            <Wand2 className="mt-0.5 size-5 text-accent" />
+            <div className="min-w-0 flex-1">
+              <h2 className="text-[15px] font-semibold text-fg">{t('onboarding.settings.title')}</h2>
+              <p className="mt-0.5 text-sm text-fg-muted">
+                {completedAt ? t('onboarding.settings.descriptionDone', { date: formatDateTime(completedAt) }) : t('onboarding.settings.description')}
+              </p>
+            </div>
+            <Button variant="primary" icon={<Wand2 className="size-4" />} onClick={startOnboarding}>
+              {t('onboarding.run')}
+            </Button>
+          </CardBody>
+        </Card>
+      )}
 
       <Card>
         <CardHeader icon={<Monitor className="size-4.5" />} title={t('general.uiTitle')} description={t('general.uiDescription')} />

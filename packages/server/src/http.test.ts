@@ -27,11 +27,8 @@ afterEach(async () => {
 async function build(rpc = vi.fn(async () => 'executed')) {
   const deps = {
     config: { webDir },
-    rpc,
-    bus: { subscribe: () => () => undefined },
+    spaceFor: () => ({ rpc, bus: { subscribe: () => () => undefined }, agents: {}, workspace: { archive: async () => 'tar' } }),
     auth: { authenticate: (token: string | undefined) => (token === TOKEN ? ADMIN : undefined), onRevoked: () => () => undefined, touch: () => true },
-    agents: {},
-    workspace: { archive: async () => 'tar' },
     ports: { previewRoute: () => undefined },
   } as unknown as HttpDeps;
   const app = await buildHttpServer(deps);

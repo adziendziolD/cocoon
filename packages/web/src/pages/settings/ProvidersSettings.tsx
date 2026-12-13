@@ -1,3 +1,4 @@
+import { useIdentity } from '../../lib/identity';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
@@ -59,6 +60,7 @@ import { LimitsIntro, ModelLimitsEditor } from '../../components/ModelLimits';
 import { formatTokens, mergeDetected, typesWithoutContext } from '../../lib/modelLimits';
 
 export function ProvidersSettings() {
+  const { isAdmin } = useIdentity();
   const t = useT();
   const { lang } = useLanguage();
   const settings = useSettings();
@@ -109,6 +111,7 @@ export function ProvidersSettings() {
         <p>{t('providers.intro1')}</p>
         <p className="mt-1.5">{t('providers.intro2')}</p>
       </Callout>
+      {!isAdmin && <Callout tone="info">{t('providers.memberUrls')}</Callout>}
 
       <Card>
         <CardHeader

@@ -2,6 +2,21 @@ import type { Messages } from '../types';
 
 /** Users and roles: signing in with a password, the setup link, Settings → Users and Settings → My account. */
 export const de = {
+  'space.setup': 'Verbinde deine eigenen GitHub- und Agentenkonten. Diese Zugänge gelten nur in deinem persönlichen Bereich.',
+  'providers.memberUrls': 'Verwende eine öffentliche Anbietervorlage. Weitere Basis-URLs kann ein Admin auf dem Server freigeben.',
+  'share.title': 'Aufgabe freigeben',
+  'share.action': 'Freigeben',
+  'share.about': 'Diese Person sieht Titel, Beschreibung, Priorität und Status einschließlich späterer Änderungen. Prüfe den Text auf vertrauliche Angaben. Eine erstellte Kopie bleibt nach dem Widerruf bestehen.',
+  'share.private': 'Nur du siehst diese Aufgabe.',
+  'share.remove': 'Freigabe aufheben',
+  'share.failed': 'Freigabe konnte nicht geändert werden',
+  'share.inbox': 'Für mich freigegeben',
+  'share.hint': 'Hier hast du Lesezugriff. Eine Kopie landet als eigene Aufgabe im Backlog, ohne Anhänge, Sandboxes oder Zugangsdaten. Sie startet keinen Agenten.',
+  'share.copy': 'Nach {workspace} kopieren',
+  'share.copyFailed': 'Aufgabe konnte nicht kopiert werden',
+  'share.destination': 'Ziel-Workspace für Kopien',
+  'share.installation': 'Installation',
+
   // Anmeldung
   'login.usernameLabel': 'Benutzername',
   'login.passwordLabel': 'Passwort',
@@ -24,7 +39,7 @@ export const de = {
 
   // Navigation und Seitenleiste
   'settingsNav.users': 'Benutzer',
-  'settingsNav.descriptionMember': 'Deine Anmeldung und dein Passwort.',
+  'settingsNav.descriptionMember': 'Dein persönlicher Bereich für GitHub, Agenten, Workflows und Anmeldungen.',
   'settingsNav.account': 'Mein Konto',
   'layout.account': 'Mein Konto',
   'layout.signOut': 'Abmelden',
@@ -45,7 +60,7 @@ export const de = {
   'users.empty': 'Noch keine Benutzer. Lege Kolleginnen und Kollegen an: Sie bekommen einen Link und wählen ihr Passwort selbst.',
   'users.rolesTitle': 'Wer darf was?',
   'users.rolesText':
-    'Admins verwalten CoCoon: Zugangsdaten, Einstellungen, Dienste, Benutzer und Updates. Mitglieder arbeiten mit Sandboxes, Agenten und Aufgaben. Die hinterlegten Zugangsdaten können sie weder auslesen noch ändern. Was aber in eine Sandbox gelangt (etwa das GitHub-Token), kann ein Mitglied dort in einem Terminal lesen. Alle sehen dieselben Sandboxes, Agenten und Aufgaben.',
+    'Jedes Konto hat eigene Zugangsdaten, Workspaces, Agenten, Sandboxes und Aufgaben. Einzelne Aufgaben lassen sich zum Lesen und Kopieren freigeben. Admins verwalten zusätzlich Benutzer, Systemvorgaben, Werkzeuge und Updates.',
   'users.you': 'Du',
   'users.status.active': 'Aktiv',
   'users.status.invited': 'Eingeladen',
@@ -87,11 +102,11 @@ export const de = {
   'users.reset.message': 'Das Passwort von {name} und alle Anmeldungen enden sofort. {name} wählt über einen neuen Link ein neues Passwort.',
   'users.reset.confirm': 'Zurücksetzen',
   'users.delete.title': 'Benutzer löschen?',
-  'users.delete.message': '{name} kann sich nicht mehr anmelden. Sandboxes, Agenten und Aufgaben bleiben erhalten.',
+  'users.delete.message': '{name} kann sich nicht mehr anmelden. Freigaben enden. Der persönliche Bereich bleibt auf dem Server gespeichert und ist über die App nicht mehr zugänglich.',
 
   // Einstellungen: Mein Konto
   'account.who.title': 'Angemeldet als',
-  'account.who.token': 'Zugangsschlüssel „{name}“ mit allen Admin-Rechten',
+  'account.who.token': 'Zugangsschlüssel „{name}“',
   'account.who.until': 'Diese Sitzung endet spätestens {date}.',
   'account.password.title': 'Passwort ändern',
   'account.password.description': 'Auf allen anderen Geräten wirst du danach abgemeldet.',
@@ -104,7 +119,7 @@ export const de = {
   'account.password.tokenOnly': 'Du bist mit einem Zugangsschlüssel angemeldet. Der hat kein Passwort. Neue Schlüssel verwaltest du unter „Zugriff & Integrationen“.',
   'account.signOut.title': 'Abmelden',
   'account.signOut.textUser': 'Beendet die Sitzung in diesem Browser. Laufende Agenten arbeiten weiter.',
-  'account.signOut.textToken': 'Entfernt den Zugangsschlüssel aus diesem Browser. Laufende Agenten arbeiten weiter. Zum erneuten Anmelden brauchst du den Schlüssel (siehe .data/admin-token.txt auf dem Server).',
+  'account.signOut.textToken': 'Entfernt den Zugangsschlüssel aus diesem Browser. Laufende Agenten arbeiten weiter. Zum erneuten Anmelden brauchst du den Schlüssel.',
   'account.signOut.button': 'Abmelden',
   'account.signOut.everywhere': 'Überall abmelden',
   'account.signOut.everywhereText': 'Beendet alle Sitzungen dieses Kontos, auch auf anderen Geräten.',
@@ -114,6 +129,21 @@ export const de = {
 };
 
 export const en: Messages<typeof de> = {
+  'space.setup': 'Connect your own GitHub and agent accounts. These credentials apply only in your personal space.',
+  'providers.memberUrls': 'Use a public provider preset. An admin can allow additional base URLs on the server.',
+  'share.title': 'Share task',
+  'share.action': 'Share',
+  'share.about': 'This person can read the title, description, priority and status, including future edits. Check for sensitive information first. Copies remain after you revoke access.',
+  'share.private': 'Only you can see this task.',
+  'share.remove': 'Revoke access',
+  'share.failed': 'Couldn’t change access',
+  'share.inbox': 'Shared with me',
+  'share.hint': 'You have read access here. Copying creates a separate backlog task without attachments, sandboxes or credentials. No agent starts.',
+  'share.copy': 'Copy to {workspace}',
+  'share.copyFailed': 'Couldn’t copy task',
+  'share.destination': 'Destination workspace for copies',
+  'share.installation': 'Installation',
+
   // Sign-in
   'login.usernameLabel': 'Username',
   'login.passwordLabel': 'Password',
@@ -136,7 +166,7 @@ export const en: Messages<typeof de> = {
 
   // Navigation and sidebar
   'settingsNav.users': 'Users',
-  'settingsNav.descriptionMember': 'Your sign-in and your password.',
+  'settingsNav.descriptionMember': 'Your personal space for GitHub, agents, workflows and sign-ins.',
   'settingsNav.account': 'My account',
   'layout.account': 'My account',
   'layout.signOut': 'Sign out',
@@ -157,7 +187,7 @@ export const en: Messages<typeof de> = {
   'users.empty': 'No users yet. Add your colleagues: they get a link and choose their own password.',
   'users.rolesTitle': 'Who can do what?',
   'users.rolesText':
-    'Admins manage CoCoon: credentials, settings, services, users and updates. Members work with sandboxes, agents and tasks. They can neither read nor change the stored credentials. But whatever reaches a sandbox (for example the GitHub token) can be read in a terminal there. Everyone sees the same sandboxes, agents and tasks.',
+    'Each account has its own credentials, workspaces, agents, sandboxes and tasks. People can share individual tasks for reading and copying. Admins also manage users, machine policy, tools and updates.',
   'users.you': 'You',
   'users.status.active': 'Active',
   'users.status.invited': 'Invited',
@@ -199,11 +229,11 @@ export const en: Messages<typeof de> = {
   'users.reset.message': 'The password of {name} and all sign-ins end now. {name} chooses a new password with a new link.',
   'users.reset.confirm': 'Reset',
   'users.delete.title': 'Delete the user?',
-  'users.delete.message': '{name} can no longer sign in. Sandboxes, agents and tasks are kept.',
+  'users.delete.message': '{name} can no longer sign in. Sharing ends. The personal space stays on disk and cannot be accessed through the app.',
 
   // Settings: My account
   'account.who.title': 'Signed in as',
-  'account.who.token': 'Access key "{name}" with full admin rights',
+  'account.who.token': 'Access key "{name}"',
   'account.who.until': 'This session ends {date} at the latest.',
   'account.password.title': 'Change password',
   'account.password.description': 'You are signed out on all other devices afterwards.',
@@ -216,7 +246,7 @@ export const en: Messages<typeof de> = {
   'account.password.tokenOnly': 'You are signed in with an access key, which has no password. Manage keys under "Access & integrations".',
   'account.signOut.title': 'Sign out',
   'account.signOut.textUser': 'Ends the session in this browser. Running agents keep working.',
-  'account.signOut.textToken': 'Removes the access key from this browser. Running agents keep working. To sign in again you need the key (see .data/admin-token.txt on the server).',
+  'account.signOut.textToken': 'Removes the access key from this browser. Running agents keep working. To sign in again you need the key.',
   'account.signOut.button': 'Sign out',
   'account.signOut.everywhere': 'Sign out everywhere',
   'account.signOut.everywhereText': 'Ends all sessions of this account, also on other devices.',

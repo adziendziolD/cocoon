@@ -1,3 +1,4 @@
+import { spaceKey } from '../../lib/space';
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import type { LayoutNode } from '@cocoon/protocol';
@@ -110,12 +111,12 @@ function Cockpit({ layoutKey }: { layoutKey: string }) {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [focusTick, setFocusTick] = useState(0);
   const [helpOpen, setHelpOpen] = useState(false);
-  const [railOpen, setRailOpen] = useState(() => localStorage.getItem(RAIL_KEY) !== '0');
+  const [railOpen, setRailOpen] = useState(() => localStorage.getItem(spaceKey(RAIL_KEY)) !== '0');
   const [broadcastOpen, setBroadcastOpen] = useState(false);
   const areaRef = useRef<HTMLDivElement>(null);
   const broadcastRef = useRef<HTMLInputElement>(null);
 
-  useEffect(() => localStorage.setItem(RAIL_KEY, railOpen ? '1' : '0'), [railOpen]);
+  useEffect(() => localStorage.setItem(spaceKey(RAIL_KEY), railOpen ? '1' : '0'), [railOpen]);
 
   // First visit of this workspace: arrange its running agents in a grid.
   useEffect(() => {

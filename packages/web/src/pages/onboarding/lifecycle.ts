@@ -27,7 +27,7 @@ export function useOnboardingRedirect(enabled = true): boolean {
   const relevant = enabled && !redirectChecked && initialPath === '/';
 
   useEffect(() => {
-    // The wizard sets up credentials and settings, which only admins may do: members are never sent there.
+    // The wizard includes machine setup: members are never sent there.
     if (!enabled || redirectChecked) return;
     if (initialPath !== '/') {
       redirectChecked = true;

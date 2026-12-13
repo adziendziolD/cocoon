@@ -1,13 +1,7 @@
-import type { CocoonEvent, MethodName, SecretInfo, ServiceInfo, Settings, UserRole } from '@cocoon/protocol';
+import { DEFAULT_PROFILES, PROVIDER_PRESETS, type ApiProvider, type CocoonEvent, type MethodName, type MethodParams, type ServiceInfo, type UserRole } from '@cocoon/protocol';
 import type { Principal } from './principal.ts';
 
-/**
- * admin: sees and changes how CoCoon itself is set up (credentials, settings, services, users, updates).
- * member: works with it: sandboxes, agents, tasks, files, git. Members cannot read or change the stored credentials
- * through the API. What reaches a sandbox (the GitHub token, the ChatGPT access token for Codex (never the refresh token),
- * and unless COCOON_PROXY_EXTRA_SECRETS=1 the Claude subscription token and the Gemini key) can still be read from a
- * terminal there, and a member has one.
- */
+/** Roles control installation administration. Both roles work inside their own space. */
 export type Access = 'admin' | 'member';
 
 /**
@@ -31,22 +25,21 @@ export const METHOD_ACCESS: Record<MethodName, Access> = {
   'ports.close': 'member',
   'ports.preview_link': 'member',
 
-  // settings, credentials, access. Members read settings and the list of credential names to fill in forms; both are
-  // reduced for them (see redactResult). Some parameters of open methods are admin-only (see mayUseParams).
+  // personal settings, credentials and access
   'settings.get': 'member',
-  'settings.update': 'admin',
-  'settings.reset': 'admin',
+  'settings.update': 'member',
+  'settings.reset': 'member',
   'secrets.list': 'member',
-  'secrets.set': 'admin',
-  'secrets.delete': 'admin',
-  'codex_login.start': 'admin',
-  'codex_login.status': 'admin',
-  'tokens.list': 'admin',
-  'tokens.create': 'admin',
-  'tokens.revoke': 'admin',
-  'providers.test': 'admin',
+  'secrets.set': 'member',
+  'secrets.delete': 'member',
+  'codex_login.start': 'member',
+  'codex_login.status': 'member',
+  'tokens.list': 'member',
+  'tokens.create': 'member',
+  'tokens.revoke': 'member',
+  'providers.test': 'member',
   'models.list': 'member',
-  'notifications.test': 'admin',
+  'notifications.test': 'member',
   'egress.denied': 'admin',
 
   // own account
@@ -116,6 +109,11 @@ export const METHOD_ACCESS: Record<MethodName, Access> = {
   'workspace.create': 'member',
   'workspace.update': 'member',
   'workspace.delete': 'member',
+  'task.share': 'member',
+  'task.unshare': 'member',
+  'task.recipients': 'member',
+  'task.shared': 'member',
+  'task.copy_shared': 'member',
   'task.list': 'member',
   'task.get': 'member',
   'task.create': 'member',
@@ -154,53 +152,32 @@ export const METHOD_ACCESS: Record<MethodName, Access> = {
 
 export const mayCall = (role: UserRole, method: MethodName): boolean => role === 'admin' || METHOD_ACCESS[method] === 'member';
 
-/**
- * Parameters only admins may set, although the method is open to members. The name of a GitHub token chooses which stored
- * token a sandbox gets, and a member can read what reaches their sandbox, so members stay with the default token (or the one
- * an admin set on the workspace).
- */
-export function mayUseParams(role: UserRole, method: MethodName, params: unknown): boolean {
-  if (role === 'admin') return true;
-  const given = (params ?? {}) as { githubToken?: string | null; runtime?: string | null; image?: string };
-  // Members may not pick the runtime (null means plain runc, which weakens an isolation the admin chose) nor an image.
-  if (method === 'sandbox.create' && (given.runtime !== undefined || given.image !== undefined)) return false;
-  if (method !== 'sandbox.create' && method !== 'sandbox.update' && method !== 'workspace.create' && method !== 'workspace.update') return true;
-  const token = given.githubToken;
-  return token === undefined || token === null || token === DEFAULT_GITHUB_TOKEN;
+// A member must not direct server-side probes or a credential proxy at an arbitrary internal URL.
+const publicPresets = Object.values(PROVIDER_PRESETS).map(({ provider }) => provider.baseUrl)
+  .filter((url) => url.startsWith('https://') && !new URL(url).hostname.endsWith('example.com'));
+export function memberProviderAllowed(provider: ApiProvider): boolean {
+  const extra = (process.env.COCOON_MEMBER_PROVIDER_URLS ?? '').split(',').map((url) => url.trim());
+  return [...publicPresets, ...extra].includes(provider.baseUrl);
 }
 
-const DEFAULT_GITHUB_TOKEN = 'GITHUB_TOKEN';
+const personal = new Set(['general', 'agents', 'workflows', 'providers', 'git', 'notifications']);
+const patterns = new Set(Object.values(DEFAULT_PROFILES).flatMap((profile) => [...profile.workingPatterns, ...profile.blockedPatterns]));
 
-/** The address of a provider without credentials in it (user:password@ or a key in the query). */
-const bareUrl = (value: string): string => {
-  try {
-    const url = new URL(value);
-    url.username = '';
-    url.password = '';
-    url.search = '';
-    url.hash = '';
-    return url.toString();
-  } catch {
-    return value;
+export function mayUseParams(role: UserRole, method: MethodName, params: unknown): boolean {
+  if (role === 'admin') return true;
+  if (method === 'sandbox.create') {
+    const p = params as MethodParams<'sandbox.create'>;
+    return p.runtime === undefined && p.image === undefined;
   }
-};
-
-/**
- * Settings as members see them. Everything stays except what works as a credential: the webhook URL (a password for the
- * channel behind it), the values of agent environment variables (the names stay) and credentials inside provider URLs.
- * Members never write settings, so what is hidden here cannot be overwritten with the hidden version.
- */
-export const redactSettings = (settings: Settings): Settings => ({
-  ...settings,
-  notifications: { ...settings.notifications, webhookUrl: undefined },
-  agents: Object.fromEntries(
-    Object.entries(settings.agents).map(([id, profile]) => [id, { ...profile, env: Object.fromEntries(Object.keys(profile.env).map((name) => [name, ''])) }]),
-  ),
-  providers: Object.fromEntries(Object.entries(settings.providers).map(([id, provider]) => [id, { ...provider, baseUrl: bareUrl(provider.baseUrl) }])),
-});
-
-/** Members get the names of the stored credentials (to pick one in a form), not their masked values. */
-const redactSecrets = (secrets: SecretInfo[]): SecretInfo[] => secrets.map(({ name, set, source }) => ({ name, set, source }));
+  if (method === 'settings.reset') return personal.has((params as MethodParams<'settings.reset'>).section ?? '');
+  if (method === 'settings.update') {
+    const patch = params as MethodParams<'settings.update'>;
+    if (!Object.keys(patch).every((key) => personal.has(key))) return false;
+    // Status regexes run on the control plane. Members may use the built-in ones.
+    return Object.values(patch.agents ?? {}).every((p) => [...(p.workingPatterns ?? []), ...(p.blockedPatterns ?? [])].every((r) => patterns.has(r)));
+  }
+  return true;
+}
 
 /** Values of a custom container's env can be secrets (only admins add services): members get the names. */
 const redactService = (s: ServiceInfo): ServiceInfo =>
@@ -210,10 +187,6 @@ const redactService = (s: ServiceInfo): ServiceInfo =>
 export function redactResult(method: MethodName, result: unknown, caller: Principal): unknown {
   if (caller.role === 'admin') return result;
   switch (method) {
-    case 'secrets.list':
-      return redactSecrets(result as SecretInfo[]);
-    case 'settings.get':
-      return redactSettings(result as Settings);
     case 'services.list':
       return (result as ServiceInfo[]).map(redactService);
     default:
@@ -221,7 +194,7 @@ export function redactResult(method: MethodName, result: unknown, caller: Princi
   }
 }
 
-/** An event as the caller may see it: undefined hides it (administration), settings lose the webhook URL. */
+/** An event as the caller may see it: undefined hides it (administration). */
 export function eventFor(event: CocoonEvent, caller: Principal): CocoonEvent | undefined {
   if (caller.role === 'admin') return event;
   switch (event.type) {
@@ -229,8 +202,6 @@ export function eventFor(event: CocoonEvent, caller: Principal): CocoonEvent | u
     case 'update.status':
     case 'image.build':
       return undefined;
-    case 'settings.updated':
-      return { ...event, settings: redactSettings(event.settings) };
     case 'service.updated':
       return { ...event, service: redactService(event.service) };
     default:

@@ -9,14 +9,14 @@ const normalize = (name: string, value: string) => (isCredential(name) ? value.r
 export const mask = (value: string) =>
   value.length <= 12 ? '••••' : `${value.slice(0, Math.min(7, value.length - 8))}…${value.slice(-4)}`;
 
-/** Secrets (API keys, tokens) stored server-side; falls back to the process environment. */
+/** Secrets (API keys, tokens) stored server-side; only the installation space inherits process credentials. */
 export class SecretsService {
   private readonly listeners = new Set<() => void>();
 
   constructor(private readonly store: Store) {}
 
   resolve(name: string): string | undefined {
-    const value = this.store.secrets()[name]?.value ?? (process.env[name] || undefined);
+    const value = this.store.secrets()[name]?.value ?? (this.store.userId ? undefined : process.env[name] || undefined);
     return value === undefined ? undefined : normalize(name, value);
   }
 
@@ -62,7 +62,7 @@ export class SecretsService {
     const preview = (value: string) => (name === CODEX_LOGIN_SECRET ? (loginSummary(value) ?? mask(value)) : mask(value));
     const stored = this.store.secrets()[name];
     if (stored) return { name, set: true, preview: preview(stored.value), source: 'store', updatedAt: stored.updatedAt };
-    const env = process.env[name];
+    const env = this.store.userId ? undefined : process.env[name];
     if (env) return { name, set: true, preview: preview(env), source: 'env' };
     return { name, set: false };
   }

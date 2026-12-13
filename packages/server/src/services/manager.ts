@@ -18,7 +18,7 @@ import { CocoonError, notFound } from '../errors.ts';
 import type { EventBus } from '../events.ts';
 import { t } from '../i18n.ts';
 import { qualifyImage } from '../images.ts';
-import { DockerDriver, ignoreStatus, INTERNAL_NETWORK, statusOf } from '../sandbox/docker.ts';
+import { DockerDriver, ignoreStatus, statusOf } from '../sandbox/docker.ts';
 import type { SandboxDriver } from '../sandbox/driver.ts';
 import type { SandboxManager } from '../sandbox/manager.ts';
 import type { SandboxRecord, SandboxServiceDb, ServiceRecord, Store } from '../store.ts';
@@ -120,6 +120,14 @@ export class ServiceManager {
     });
   }
 
+  stop(): void {
+    clearInterval(this.idleTimer);
+  }
+
+  private get prefix(): string {
+    return this.store.userId ? `${CONTAINER_PREFIX}${this.store.userId}-` : CONTAINER_PREFIX;
+  }
+
   /** Brings managed services up after a server start. */
   async start(): Promise<void> {
     for (const record of this.store.services()) {
@@ -202,6 +210,7 @@ export class ServiceManager {
   }
 
   async add(input: MethodParams<'services.add'>): Promise<ServiceInfo> {
+    if (this.store.userId && this.docker) await this.egress.ensure();
     // Parsed again for direct callers: the defaults (scope) apply.
     const container = input.container && ContainerConfig.parse(input.container);
     const perSandbox = input.kind === 'container' && container?.scope === 'sandbox';
@@ -816,7 +825,7 @@ export class ServiceManager {
           Labels: { 'cocoon.managed': 'true', 'cocoon.service': record.id },
           ExposedPorts: Object.fromEntries(spec.ports.map((p) => [portKey(p), {}])),
           HostConfig: {
-            NetworkMode: 'bridge',
+            NetworkMode: this.docker.openNetwork,
             // Only the CoCoon server (and database tools on it) reach the service from outside its networks.
             PortBindings: Object.fromEntries(spec.ports.map((p) => [portKey(p), [{ HostIp: '127.0.0.1', HostPort: '' }]])),
             Mounts: spec.dataPath ? [{ Type: 'volume', Source: this.volumeName(record.id), Target: spec.dataPath }] : [],
@@ -888,7 +897,7 @@ export class ServiceManager {
 
   /** Internal network of one managed service: the service and the sandboxes that have it. */
   private networkName(serviceId: string): string {
-    return `${CONTAINER_PREFIX}${serviceId}-net`;
+    return `${this.prefix}${serviceId}-net`;
   }
 
   /**
@@ -901,7 +910,7 @@ export class ServiceManager {
       await docker.ensureInternalNetwork(this.networkName(record.id));
       await docker.connectNetwork(container, this.networkName(record.id), record.id);
       await this.linkSandboxes(record);
-      await docker.disconnectNetwork(container, INTERNAL_NETWORK);
+      await docker.disconnectNetwork(container, docker.internalNetwork);
     } catch (err) {
       this.log(`service ${record.id}: moving to its own network failed`, err);
     }
@@ -1192,10 +1201,10 @@ export class ServiceManager {
   }
 
   private containerName(id: string): string {
-    return `${CONTAINER_PREFIX}${id}`;
+    return `${this.prefix}${id}`;
   }
 
   private volumeName(id: string): string {
-    return `${CONTAINER_PREFIX}${id}-data`;
+    return `${this.prefix}${id}-data`;
   }
 }

@@ -5,7 +5,7 @@ import { defaultMaxOutput, type DeniedConnection, type NetworkMode } from '@coco
 import type { EventBus } from './events.ts';
 import { PROXY_IMAGE, type ImageService } from './images.ts';
 import { authHeaderFor, providerRoute, providerUrls, translatedRoute, type ProviderService } from './providers.ts';
-import { DockerDriver, EGRESS_NETWORK, ignoreStatus, INTERNAL_NETWORK, statusOf } from './sandbox/docker.ts';
+import { DockerDriver, EGRESS_NETWORK, ignoreStatus, statusOf } from './sandbox/docker.ts';
 import type { SandboxDriver } from './sandbox/driver.ts';
 import { KubernetesDriver } from './sandbox/kubernetes.ts';
 import type { SecretsService } from './secrets.ts';
@@ -114,25 +114,42 @@ class ContainerProxyRunner implements ProxyRunner {
     private readonly images: ImageService,
   ) {}
 
+  private get name(): string {
+    return this.driver.userId ? `${PROXY_CONTAINER}-${this.driver.userId}` : PROXY_CONTAINER;
+  }
+
+  async dispose(): Promise<void> {
+    await this.remove();
+    if (this.driver.userId) {
+      await this.driver.removeNetwork(this.driver.internalNetwork);
+      await this.driver.removeNetwork(this.driver.openNetwork);
+    }
+  }
+
+  private async remove(): Promise<void> {
+    await ignoreStatus(404, () => this.driver.docker.getContainer(this.name).remove({ force: true }));
+  }
+
   async ensure(): Promise<void> {
-    await this.ensureNetwork(INTERNAL_NETWORK, true);
-    if (this.driver.kind === 'podman') await this.ensureNetwork(EGRESS_NETWORK, false);
+    await this.ensureNetwork(this.driver.internalNetwork, true);
+    if (this.driver.userId) await this.ensureNetwork(this.driver.openNetwork, false);
+    else if (this.driver.kind === 'podman') await this.ensureNetwork(EGRESS_NETWORK, false);
     if (!(await this.images.exists(PROXY_IMAGE))) {
       const ok = await this.images.build('proxy').done;
       if (!ok) throw new Error('egress proxy image build failed');
-      return; // the finished build recreates the container
+      return this.recreate();
     }
     await this.start();
   }
 
   async recreate(): Promise<void> {
-    await ignoreStatus(404, () => this.driver.docker.getContainer(PROXY_CONTAINER).remove({ force: true }));
+    await this.remove();
     await this.start();
   }
 
   async running(): Promise<boolean> {
     try {
-      return (await this.driver.docker.getContainer(PROXY_CONTAINER).inspect()).State.Running;
+      return (await this.driver.docker.getContainer(this.name).inspect()).State.Running;
     } catch {
       return false;
     }
@@ -159,10 +176,10 @@ class ContainerProxyRunner implements ProxyRunner {
 
   private async refreshBridgeIp(): Promise<void> {
     try {
-      const networks = (await this.driver.docker.getContainer(PROXY_CONTAINER).inspect()).NetworkSettings.Networks;
+      const networks = (await this.driver.docker.getContainer(this.name).inspect()).NetworkSettings.Networks;
       this.bridgeIp =
-        Object.entries(networks).find(([name]) => name !== INTERNAL_NETWORK && name !== EGRESS_NETWORK)?.[1]?.IPAddress || undefined;
-      this.internalIp = networks[INTERNAL_NETWORK]?.IPAddress || undefined;
+        Object.entries(networks).find(([name]) => name !== this.driver.internalNetwork && name !== EGRESS_NETWORK)?.[1]?.IPAddress || undefined;
+      this.internalIp = networks[this.driver.internalNetwork]?.IPAddress || undefined;
     } catch {
       this.bridgeIp = undefined;
       this.internalIp = undefined;
@@ -179,12 +196,13 @@ class ContainerProxyRunner implements ProxyRunner {
 
   private async start(): Promise<void> {
     const docker = this.driver.docker;
-    const container = docker.getContainer(PROXY_CONTAINER);
+    const container = docker.getContainer(this.name);
     const podman = this.driver.kind === 'podman';
+    const legacyPodman = podman && !this.driver.userId;
     try {
       const info = await container.inspect();
       // Proxies created before the egress network existed cannot resolve upstream hosts under Podman.
-      if (podman && !info.NetworkSettings.Networks[EGRESS_NETWORK]) {
+      if (legacyPodman && !info.NetworkSettings.Networks[EGRESS_NETWORK]) {
         await container.remove({ force: true });
       } else {
         if (!info.State.Running) await container.start();
@@ -195,7 +213,7 @@ class ContainerProxyRunner implements ProxyRunner {
       if (statusOf(err) !== 404) throw err;
     }
     const created = await docker.createContainer({
-      name: PROXY_CONTAINER,
+      name: this.name,
       Image: PROXY_IMAGE,
       // Must be able to read the policy file (0600) and write denied.json: Docker → same uid as cocoond;
       // rootless Podman → container root, which is mapped to the user running cocoond.
@@ -203,7 +221,7 @@ class ContainerProxyRunner implements ProxyRunner {
       Labels: { 'cocoon.managed': 'true' },
       HostConfig: {
         // Podman: the egress network comes first, so its DNS server (which forwards external names) is used.
-        NetworkMode: podman ? EGRESS_NETWORK : 'bridge',
+        NetworkMode: legacyPodman ? EGRESS_NETWORK : this.driver.openNetwork,
         Binds: [`${this.dir}:/policy`],
         // Providers on the server itself (e.g. Ollama on localhost) are reached via the host alias.
         ExtraHosts: podman ? undefined : ['host.docker.internal:host-gateway'],
@@ -215,8 +233,8 @@ class ContainerProxyRunner implements ProxyRunner {
       },
     });
     // Sandboxes with full internet sit on the default bridge and reach the credential proxy there.
-    if (podman) await docker.getNetwork('bridge').connect({ Container: created.id });
-    await docker.getNetwork(INTERNAL_NETWORK).connect({ Container: created.id, EndpointConfig: { Aliases: [PROXY_HOST] } });
+    if (legacyPodman) await docker.getNetwork('bridge').connect({ Container: created.id });
+    await docker.getNetwork(this.driver.internalNetwork).connect({ Container: created.id, EndpointConfig: { Aliases: [PROXY_HOST] } });
     await created.start();
     await this.refreshBridgeIp();
   }
@@ -238,14 +256,13 @@ class ProcessProxyRunner implements ProxyRunner {
     private readonly log: (msg: string, err?: unknown) => void,
     private readonly host: () => string = () => '127.0.0.1',
     private readonly bind = '127.0.0.1',
-  ) {
-    process.once('exit', () => {
+  ) {}
+
+  async ensure(): Promise<void> {
+    if (!this.child) process.once('exit', () => {
       this.stopped = true;
       this.child?.kill();
     });
-  }
-
-  async ensure(): Promise<void> {
     if (!this.child || this.child.exitCode !== null) this.spawn();
   }
 
@@ -298,6 +315,14 @@ export class EgressManager {
   private readonly dir: string;
   private readonly runner: ProxyRunner;
   private version = Date.now();
+  // Kubernetes and bubblewrap have one pair of proxy ports. The process selects the
+  // credential table and provider targets by authenticated sandbox, never by URL.
+  private readonly parent?: EgressManager;
+  private readonly children = new Set<EgressManager>();
+  private active = true;
+  private started = false;
+  private starting?: Promise<void>;
+  private readonly offBuild?: () => void;
   private relays: () => Relay[] = () => [];
   private envRoutes: (sandboxId: string) => { name: string; upstream: string; secrets: Record<string, string> }[] = () => [];
 
@@ -309,29 +334,49 @@ export class EgressManager {
     private readonly providers: ProviderService,
     images: ImageService,
     bus: EventBus,
-    opts: { proxyScript: string; processPort: number },
+    opts: { proxyScript: string; processPort: number; sharedProcess?: EgressManager },
     private readonly log: (msg: string, err?: unknown) => void,
   ) {
-    this.dir = join(store.dataDir, 'egress');
+    this.parent = opts.sharedProcess;
+    this.parent?.children.add(this);
+    this.dir = this.parent?.dir ?? join(store.dataDir, 'egress');
     mkdirSync(this.dir, { recursive: true, mode: 0o700 });
-    this.runner =
-      driver instanceof DockerDriver
+    this.runner = this.parent?.runner ?? (driver instanceof DockerDriver
         ? new ContainerProxyRunner(driver, this.dir, images)
         : driver instanceof KubernetesDriver
           ? new ProcessProxyRunner(opts.proxyScript, this.dir, opts.processPort, log, () => driver.controlHost, '0.0.0.0')
-          : new ProcessProxyRunner(opts.proxyScript, this.dir, opts.processPort, log);
+          : new ProcessProxyRunner(opts.proxyScript, this.dir, opts.processPort, log));
     bus.subscribe((event) => {
       if (event.type === 'sandbox.updated' || event.type === 'sandbox.deleted' || event.type === 'settings.updated') this.writePolicy();
     });
     secrets.onChange(() => this.writePolicy());
-    images.onFinished((kind, ok) => {
-      if (kind === 'proxy' && ok) void this.runner.recreate().catch((err) => this.log('egress proxy restart failed', err));
+    if (!this.parent) this.offBuild = images.onFinished((kind, ok) => {
+      if (kind === 'proxy' && ok && this.started && !this.starting && this.active) void this.runner.recreate().catch((err) => this.log('egress proxy restart failed', err));
     });
   }
 
   async ensure(): Promise<void> {
+    if (this.parent) return this.parent.ensure();
+    this.started = true;
     this.writePolicy();
-    await this.runner.ensure();
+    this.starting ??= this.runner.ensure().finally(() => { this.starting = undefined; });
+    await this.starting;
+    this.writePolicy();
+  }
+
+  setActive(active: boolean): void {
+    this.active = active;
+    this.writePolicy();
+  }
+
+  async dispose(): Promise<void> {
+    this.offBuild?.();
+    this.parent?.children.delete(this);
+    this.setActive(false);
+    if (!this.parent && this.runner instanceof ContainerProxyRunner) {
+      await this.starting?.catch(() => undefined);
+      await this.runner.dispose();
+    }
   }
 
   running(): Promise<boolean> {
@@ -381,23 +426,24 @@ export class EgressManager {
 
   denied(): DeniedConnection[] {
     try {
-      return JSON.parse(readFileSync(join(this.dir, 'denied.json'), 'utf8')) as DeniedConnection[];
+      const denied = JSON.parse(readFileSync(join(this.dir, 'denied.json'), 'utf8')) as DeniedConnection[];
+      return denied.filter((item) => item.sandboxId && this.store.sandbox(item.sandboxId));
     } catch {
       return [];
     }
   }
 
-  writePolicy(): void {
+  private policy() {
     const settings = this.settings.get();
     type Entry = { sandboxId: string; token: string; routes: string[] };
     const sandboxes: Record<string, Entry> = {};
     const tokens: Record<string, Entry> = {};
-    const envRoutes: Record<string, { upstream: string; secrets: Record<string, string> }> = {};
-    for (const sb of this.store.sandboxes()) {
+    const envRoutes: Record<string, { upstream: string; secrets: Record<string, string>; publicOnly?: boolean }> = {};
+    for (const sb of this.active ? this.store.sandboxes() : []) {
       if (sb.network === 'none' || (sb.status !== 'running' && sb.status !== 'creating')) continue;
       const own = settings.egress.credentialProxy ? this.envRoutes(sb.id) : [];
       const entry = { sandboxId: sb.id, token: sb.proxyToken, routes: [...(sb.grants ?? []), ...own.map((r) => r.name)] };
-      for (const route of own) envRoutes[route.name] = { upstream: this.runner.reachableUrl(route.upstream), secrets: route.secrets };
+      for (const route of own) envRoutes[route.name] = { upstream: this.runner.reachableUrl(route.upstream), secrets: route.secrets, ...(this.store.userId && { publicOnly: true }) };
       // Credential routes work for every sandbox with network access (identified by token);
       // the forward proxy (by IP) only matters for "restricted" sandboxes on the internal network.
       tokens[sb.proxyToken] = entry;
@@ -411,7 +457,7 @@ export class EgressManager {
       translate?: { from: 'messages' | 'responses'; chatPath: string; maxTokens?: Record<string, number> };
     };
     const routes: Record<string, Route> = { ...envRoutes };
-    if (settings.egress.credentialProxy) {
+    if (this.active && settings.egress.credentialProxy) {
       for (const [name, def] of Object.entries(PROXIED_SECRETS)) {
         if (def.optIn && process.env[EXTRA_SECRETS_ENV] !== '1') continue;
         const value = this.secrets.resolve(name);
@@ -447,11 +493,27 @@ export class EgressManager {
     // CoCoon host, reached as host.docker.internal) that means every web service of the host. The proxy also accepts
     // internal addresses for these targets, since an administrator configured them.
     const targets = providerTargets(Object.values(this.providers.all()).map((p) => this.runner.reachableUrl(p.baseUrl)));
+    return { targets, sandboxes, tokens, routes, relays: this.active ? this.relays() : [] };
+  }
+
+  writePolicy(): void {
+    if (this.parent) return this.parent.writePolicy();
+    const settings = this.settings.get();
+    const { targets, sandboxes, tokens, routes, relays } = this.policy();
+    const spaces: Record<string, { targets: typeof targets; routes: typeof routes }> = {};
+    for (const child of this.children) {
+      if (!child.active) continue;
+      const id = child.store.userId!;
+      const part = child.policy();
+      spaces[id] = { targets: part.targets, routes: part.routes };
+      for (const [key, entry] of Object.entries(part.tokens)) Object.assign(tokens, { [key]: { ...entry, space: id } });
+      for (const [ip, entry] of Object.entries(part.sandboxes)) Object.assign(sandboxes, { [ip]: { ...entry, space: id } });
+    }
     const file = join(this.dir, 'policy.json');
     this.version++;
     writeFileSync(
       `${file}.tmp`,
-      JSON.stringify({ version: this.version, allowlist: settings.egress.allowlist, allowPrivate: settings.egress.allowPrivate, targets, sandboxes, tokens, routes, relays: this.relays(), relayBind: this.runner.relayBind() }),
+      JSON.stringify({ version: this.version, allowlist: settings.egress.allowlist, allowPrivate: settings.egress.allowPrivate, targets, sandboxes, tokens, routes, spaces, relays, relayBind: this.runner.relayBind() }),
       { mode: 0o600 },
     );
     renameSync(`${file}.tmp`, file);
@@ -459,6 +521,7 @@ export class EgressManager {
 
   /** Resolves once the proxy has loaded the latest policy (or after a timeout). */
   async awaitPolicy(timeoutMs = 5000): Promise<void> {
+    if (this.parent) return this.parent.awaitPolicy(timeoutMs);
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
       try {

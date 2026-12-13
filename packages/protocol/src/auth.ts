@@ -37,7 +37,7 @@ export type UserInfo = z.infer<typeof UserInfo>;
 export const SetupLink = z.object({ token: z.string(), expiresAt: z.string() });
 export type SetupLink = z.infer<typeof SetupLink>;
 
-/** Who is calling: an API/admin token (always admin) or a signed-in user. */
+/** Who is calling: an installation or personal API token or a signed-in user. */
 export const Identity = z.object({
   kind: z.enum(['token', 'user']),
   role: UserRole,

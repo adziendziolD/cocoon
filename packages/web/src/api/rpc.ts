@@ -44,6 +44,7 @@ export function isNotFound(err: unknown): boolean {
 
 /** Typed call of a control-plane method via `POST /v1/rpc/<method>`. */
 export async function rpc<M extends MethodName>(method: M, params?: MethodParams<M>, token = getToken()): Promise<MethodResult<M>> {
+  const active = getToken();
   let res: Response;
   try {
     res = await fetch(`/v1/rpc/${method}`, {
@@ -58,6 +59,7 @@ export async function rpc<M extends MethodName>(method: M, params?: MethodParams
 
   const body = (await res.json().catch(() => ({}))) as { result?: unknown; error?: WireError };
 
+  if (getToken() !== active) throw new ApiError('unauthorized', t('error.invalidToken'));
   if (res.status === 401) {
     // Only log out if the failing token is still the active one (not e.g. a login attempt).
     if (token && token === getToken()) clearToken(true);

@@ -118,6 +118,12 @@ function sandboxFor(req) {
   return policy.sandboxes[clientIp(req.socket ?? req)];
 }
 
+// Only the server assigns a space to an entry. Unknown spaces fail closed.
+function forwardPolicy(req) {
+  const space = sandboxFor(req)?.space;
+  return space ? { ...policy, targets: policy.spaces?.[space]?.targets ?? [] } : policy;
+}
+
 // ── denied log ────────────────────────────────────────────────────────────────
 // reason: undefined (not allowlisted), "private" (resolves to an internal address), "sni" (TLS server name differs from
 // the CONNECT host), "not-tls" (tunnel does not start with a TLS ClientHello).
@@ -152,7 +158,7 @@ const forward = http.createServer((req, res) => {
   }
   const port = Number(url.port || 80);
   const host = url.hostname.replace(/^\[(.*)\]$/, '$1');
-  const decision = evaluateTarget(policy, host, port);
+  const decision = evaluateTarget(forwardPolicy(req), host, port);
   if (url.protocol !== 'http:' || !sandboxFor(req) || !decision.allowed) {
     recordDenied(req, host, port);
     res.writeHead(403).end(`cocoon: access to ${host} is not allowed (add it to the allowlist)\n`);
@@ -188,7 +194,7 @@ const forward = http.createServer((req, res) => {
 forward.on('connect', (req, clientSocket, head) => {
   clientSocket.on('error', () => undefined);
   const target = parseAuthority(req.url ?? '', 443);
-  const decision = target && evaluateTarget(policy, target.host, target.port);
+  const decision = target && evaluateTarget(forwardPolicy(req), target.host, target.port);
   if (!target || !sandboxFor(req) || !decision.allowed) {
     recordDenied(req, target?.host ?? '?', target?.port);
     clientSocket.end('HTTP/1.1 403 Forbidden\r\n\r\n');
@@ -268,7 +274,8 @@ const credentials = http.createServer((req, res) => {
     sandbox = policy.sandboxes[clientIp(req.socket)];
   }
   const [routeName, ...rest] = parts;
-  const route = policy.routes[routeName ?? ''];
+  const routes = sandbox?.space ? policy.spaces?.[sandbox.space]?.routes : policy.routes;
+  const route = routes?.[routeName ?? ''];
   if (!sandbox || !route || !sandbox.routes?.includes(routeName)) {
     res.writeHead(403, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'cocoon: unknown sandbox or route' }));
     return;
@@ -289,7 +296,13 @@ const credentials = http.createServer((req, res) => {
       });
     }
   }
+  if (!URL.canParse(route.upstream)) return res.writeHead(502).end();
   const upstreamUrl = new URL(route.upstream);
+  // A personal environment variable can name an arbitrary host. Apply the machine's private-network
+  // exceptions and pin DNS at connect time, including on an otherwise open sandbox.
+  const port = Number(upstreamUrl.port || (upstreamUrl.protocol === 'https:' ? 443 : 80));
+  const guard = route.publicOnly && !evaluateTarget(policy, upstreamUrl.hostname, port).allowPrivate;
+  if (guard && net.isIP(upstreamUrl.hostname) && isPrivateAddress(upstreamUrl.hostname)) return res.writeHead(403).end();
   headers.host = upstreamUrl.host;
   delete headers['proxy-connection'];
 
@@ -298,7 +311,8 @@ const credentials = http.createServer((req, res) => {
   const upstream = (secure ? https : http).request(
     {
       host: upstreamUrl.hostname,
-      port: upstreamUrl.port || (secure ? 443 : 80),
+      port,
+      ...(guard && { agent: false, lookup: guardedLookup({ allowPrivate: false }) }),
       path: `${basePath}/${rest.join('/')}`,
       method: req.method,
       headers,

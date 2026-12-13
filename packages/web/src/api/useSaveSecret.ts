@@ -11,7 +11,7 @@ export function useSaveSecret(name: string, opts: { silent?: boolean; onSuccess?
   return useAction((value: string) => rpc('secrets.set', { name, value }), {
     success: opts.silent ? undefined : t('secrets.saved', { name: secretLabel(name, lang) }),
     error: t('common.saveFailed'),
-    invalidate: [qk.secrets, qk.setup],
+    invalidate: [qk.secrets, qk.setup, ['github.issues'], ['models.list']],
     onSuccess: () => opts.onSuccess?.(),
   });
 }

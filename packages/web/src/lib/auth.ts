@@ -5,20 +5,27 @@
 const KEY = 'cocoon.token';
 const listeners = new Set<() => void>();
 let expired = false;
+// Keep a tab on one identity until it has discarded the old UI, even during a sign-in in another tab.
+let activeToken = localStorage.getItem(KEY);
+window.addEventListener('storage', (event) => {
+  if ((event.key === KEY || event.key === null) && localStorage.getItem(KEY) !== activeToken) window.location.reload();
+});
 
 export function getToken(): string | null {
-  return localStorage.getItem(KEY);
+  return activeToken;
 }
 
 export function setToken(token: string): void {
-  localStorage.setItem(KEY, token.trim());
+  activeToken = token.trim();
+  localStorage.setItem(KEY, activeToken);
   expired = false;
   emit();
 }
 
 /** Clears the token; `sessionExpired` lets the login page explain why the user was logged out. */
 export function clearToken(sessionExpired = false): void {
-  localStorage.removeItem(KEY);
+  if (localStorage.getItem(KEY) === activeToken) localStorage.removeItem(KEY);
+  activeToken = null;
   expired = sessionExpired;
   emit();
 }

@@ -186,8 +186,12 @@ export class ImageService {
     return [...images, agents];
   }
 
-  onFinished(listener: (kind: ImageKind, ok: boolean) => void): void {
+  onFinished(listener: (kind: ImageKind, ok: boolean) => void): () => void {
     this.finishedListeners.push(listener);
+    return () => {
+      const index = this.finishedListeners.indexOf(listener);
+      if (index >= 0) this.finishedListeners.splice(index, 1);
+    };
   }
 
   /** Starts a build (or returns the running one). Resolves `done` with success. */

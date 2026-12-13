@@ -23,11 +23,8 @@ import type { WorkspaceService } from './sandbox/workspace.ts';
 
 export interface HttpDeps {
   config: Config;
-  rpc: Rpc;
-  bus: EventBus;
   auth: AuthService;
-  agents: AgentManager;
-  workspace: WorkspaceService;
+  spaceFor: (caller: Principal) => { rpc: Rpc; bus: EventBus; agents: AgentManager; workspace: WorkspaceService };
   ports: PortService;
 }
 
@@ -75,7 +72,7 @@ export const WS_MAX_PAYLOAD = 16 * 1024 * 1024;
 /** Closes sockets of a session that ended or a token that was revoked (application close code). */
 const SIGNED_OUT = 4401;
 
-export async function buildHttpServer({ config, rpc, bus, auth, agents, workspace, ports }: HttpDeps) {
+export async function buildHttpServer({ config, spaceFor, auth, ports }: HttpDeps) {
   const app = Fastify({
     // Only a proxy on this machine (or COCOON_TRUST_PROXY) is believed: otherwise a client could forge X-Forwarded-For and escape the sign-in throttle.
     trustProxy: config.trustProxy,
@@ -181,7 +178,7 @@ export async function buildHttpServer({ config, rpc, bus, auth, agents, workspac
       const caller = callerOf(req);
       const gone = new AbortController();
       reply.raw.once('close', () => gone.abort());
-      return { result: await withLanguage(requestLanguage(req), () => rpc(caller, req.params.method, req.body ?? {}, gone.signal)) };
+      return { result: await withLanguage(requestLanguage(req), () => spaceFor(caller).rpc(caller, req.params.method, req.body ?? {}, gone.signal)) };
     } catch (err) {
       const error = toWireError(err);
       if (error.code === 'internal') req.log.error(err);
@@ -193,7 +190,7 @@ export async function buildHttpServer({ config, rpc, bus, auth, agents, workspac
   app.get<{ Params: { sandboxId: string }; Querystring: { path?: string } }>('/v1/sandboxes/:sandboxId/archive', async (req, reply) => {
     try {
       const path = req.query.path ?? '.';
-      const stream = await withLanguage(requestLanguage(req), () => workspace.archive(req.params.sandboxId, path));
+      const stream = await withLanguage(requestLanguage(req), () => spaceFor(callerOf(req)).workspace.archive(req.params.sandboxId, path));
       const name = (path.split('/').filter(Boolean).pop() ?? 'workspace').replace(/[^\w.-]/g, '_') || 'workspace';
       return reply
         .header('content-type', 'application/x-tar')
@@ -209,7 +206,7 @@ export async function buildHttpServer({ config, rpc, bus, auth, agents, workspac
   app.post('/mcp', async (req, reply) => {
     const caller = callerOf(req);
     reply.hijack();
-    await withLanguage(requestLanguage(req), () => handleMcp(rpc, caller, req.raw, reply.raw, req.body));
+    await withLanguage(requestLanguage(req), () => handleMcp(spaceFor(caller).rpc, caller, req.raw, reply.raw, req.body));
   });
   app.get('/mcp', async (_req, reply) => reply.code(405).header('allow', 'POST').send());
 
@@ -241,7 +238,7 @@ export async function buildHttpServer({ config, rpc, bus, auth, agents, workspac
           subscriptions.get(subscription)?.();
           subscriptions.set(
             subscription,
-            bus.subscribe((event) => {
+            spaceFor(caller).bus.subscribe((event) => {
               const visible = matchesFilter(event, filter) ? eventFor(event, caller) : undefined;
               if (!visible) return;
               send({
@@ -261,7 +258,7 @@ export async function buildHttpServer({ config, rpc, bus, auth, agents, workspac
           subscriptions.delete(subscription);
           return send({ id, result: { ok: true } });
         }
-        send({ id, result: await withLanguage(lang, () => rpc(caller, method, params, gone.signal)) });
+        send({ id, result: await withLanguage(lang, () => spaceFor(caller).rpc(caller, method, params, gone.signal)) });
       } catch (err) {
         const error = toWireError(err);
         if (error.code === 'internal') req.log.error(err);
@@ -287,13 +284,13 @@ export async function buildHttpServer({ config, rpc, bus, auth, agents, workspac
       const size = { cols: Number(req.query.cols ?? 120), rows: Number(req.query.rows ?? 40) };
       // Registered before the first await: a socket that closes while the attach is being set up would otherwise never be noticed.
       let closed = false;
-      let session: Awaited<ReturnType<typeof agents.attach>> | undefined;
+      let session: Awaited<ReturnType<AgentManager['attach']>> | undefined;
       socket.on('close', () => {
         closed = true;
         session?.close();
       });
       try {
-        session = await withLanguage(requestLanguage(req), () => agents.attach(req.params.agentId, size));
+        session = await withLanguage(requestLanguage(req), () => spaceFor(caller).agents.attach(req.params.agentId, size));
       } catch (err) {
         socket.close(4000, toWireError(err).message.slice(0, 120));
         return;

@@ -1,3 +1,4 @@
+import { spaceKey } from './space';
 import { useEffect, useSyncExternalStore } from 'react';
 import type { Agent, Sandbox, Task, Workspace } from '@cocoon/protocol';
 import { useWorkspaces } from '../api/queries';
@@ -9,26 +10,32 @@ import { useWorkspaces } from '../api/queries';
 export type WorkspaceScope = 'all' | 'unassigned' | (string & {});
 
 const STORAGE_KEY = 'cocoon.workspace';
-let current: WorkspaceScope = read();
+let activeKey: string;
+let current: WorkspaceScope;
 const listeners = new Set<() => void>();
 
 function read(): WorkspaceScope {
   try {
-    return localStorage.getItem(STORAGE_KEY) || 'all';
+    return localStorage.getItem(spaceKey(STORAGE_KEY)) || 'all';
   } catch {
     return 'all';
   }
 }
 
 export function getWorkspaceScope(): WorkspaceScope {
+  const key = spaceKey(STORAGE_KEY);
+  if (key !== activeKey) {
+    activeKey = key;
+    current = read();
+  }
   return current;
 }
 
 export function setWorkspaceScope(scope: WorkspaceScope): void {
-  if (scope === current) return;
+  if (scope === getWorkspaceScope()) return;
   current = scope;
   try {
-    localStorage.setItem(STORAGE_KEY, scope);
+    localStorage.setItem(spaceKey(STORAGE_KEY), scope);
   } catch {
     // ignore (privacy mode)
   }

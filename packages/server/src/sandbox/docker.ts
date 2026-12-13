@@ -42,9 +42,19 @@ export class DockerDriver implements SandboxDriver {
   constructor(
     readonly kind: 'docker' | 'podman',
     readonly socketPath?: string,
+    readonly userId?: string,
   ) {
     this.docker = new Docker(socketPath ? { socketPath } : undefined);
     this.name = kind;
+  }
+
+  /** A personal space has no bridge in common with other sandboxes, including in open mode. */
+  get internalNetwork(): string {
+    return this.userId ? `${INTERNAL_NETWORK}-${this.userId}` : INTERNAL_NETWORK;
+  }
+
+  get openNetwork(): string {
+    return this.userId ? `${EGRESS_NETWORK}-${this.userId}` : 'bridge';
   }
 
   /** Hostname under which containers reach the host. */
@@ -65,7 +75,7 @@ export class DockerDriver implements SandboxDriver {
   async create(spec: SandboxSpec): Promise<{ handle: string }> {
     const { cpus, memoryMb, pids } = spec.resources;
     if (!(await this.imageDetails(spec.image))) throw new CocoonError('bad_request', t('error.imageMissing', { image: spec.image }));
-    const network = spec.network === 'none' ? 'none' : spec.network === 'open' ? 'bridge' : INTERNAL_NETWORK;
+    const network = spec.network === 'none' ? 'none' : spec.network === 'open' ? this.openNetwork : this.internalNetwork;
     const container = await this.docker.createContainer({
       name: `cocoon-${spec.sandboxId}`,
       Image: spec.image,
@@ -118,7 +128,7 @@ export class DockerDriver implements SandboxDriver {
 
   async address(handle: string): Promise<string | undefined> {
     const info = await this.docker.getContainer(handle).inspect();
-    return info.NetworkSettings.Networks[INTERNAL_NETWORK]?.IPAddress || undefined;
+    return info.NetworkSettings.Networks[this.internalNetwork]?.IPAddress || undefined;
   }
 
   async exec(handle: string, command: string[], opts: ExecOptions = {}): Promise<ExecResult> {
@@ -299,8 +309,8 @@ export class DockerDriver implements SandboxDriver {
   /** Connects a container to the internal network (where shared services live), if not already connected. */
   async connectInternal(handle: string): Promise<void> {
     const info = await this.docker.getContainer(handle).inspect();
-    if (info.NetworkSettings.Networks[INTERNAL_NETWORK]) return;
-    await this.docker.getNetwork(INTERNAL_NETWORK).connect({ Container: handle });
+    if (info.NetworkSettings.Networks[this.internalNetwork]) return;
+    await this.docker.getNetwork(this.internalNetwork).connect({ Container: handle });
   }
 
   /**
