@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest';
-import { methods, Settings, type CocoonEvent, type SecretInfo, type ServiceInfo } from '@cocoon/protocol';
-import { eventFor, mayCall, mayUseParams, METHOD_ACCESS, redactResult } from './access.ts';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { methods, PROVIDER_PRESETS, Settings, type CocoonEvent, type SecretInfo, type ServiceInfo } from '@cocoon/protocol';
+import { eventFor, mayCall, mayUseParams, memberProviderAllowed, METHOD_ACCESS, redactResult } from './access.ts';
 import type { Principal } from './principal.ts';
 
 const admin: Principal = { kind: 'token', role: 'admin', credentialId: 'token:t', name: 't' };
@@ -54,6 +54,29 @@ describe('method access', () => {
     for (const method of ['sandbox.create', 'sandbox.exec', 'agent.spawn', 'task.create', 'git.push', 'files.write', 'auth.me', 'auth.logout', 'auth.change_password'] as const) {
       expect(mayCall('member', method), method).toBe(true);
     }
+  });
+});
+
+describe('member provider URLs', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('only enables explicitly reviewed public presets by default', () => {
+    vi.stubEnv('COCOON_MEMBER_PROVIDER_URLS', undefined);
+    const enabled = Object.entries(PROVIDER_PRESETS)
+      .filter(([, { provider }]) => memberProviderAllowed(provider))
+      .map(([id]) => id);
+    expect(enabled.sort()).toEqual(['deepseek', 'groq', 'mistral', 'openrouter']);
+  });
+
+  it('requires an exact base URL for presets and operator-approved endpoints', () => {
+    vi.stubEnv('COCOON_MEMBER_PROVIDER_URLS', 'https://gateway.test/api, http://localhost:11434/v1 ');
+    const allowed = (baseUrl: string) => memberProviderAllowed({ ...PROVIDER_PRESETS.openrouter!.provider, baseUrl });
+    expect(allowed('http://localhost:11434/v1')).toBe(true);
+    expect(allowed('https://gateway.test/api')).toBe(true);
+    expect(allowed('https://gateway.test/api/other')).toBe(false);
+    expect(allowed('https://gateway.test.evil.test/api')).toBe(false);
+    expect(allowed('https://otheropenrouter.ai/api/v1')).toBe(false);
+    expect(allowed('https://openrouter.ai/api/v1?redirect=1')).toBe(false);
   });
 });
 

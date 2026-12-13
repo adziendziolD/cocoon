@@ -158,11 +158,13 @@ export const METHOD_ACCESS: Record<MethodName, Access> = {
 export const mayCall = (role: UserRole, method: MethodName): boolean => role === 'admin' || METHOD_ACCESS[method] === 'member';
 
 // A member must not direct server-side probes or a credential proxy at an arbitrary internal URL.
-const publicPresets = Object.values(PROVIDER_PRESETS).map(({ provider }) => provider.baseUrl)
-  .filter((url) => url.startsWith('https://') && !new URL(url).hostname.endsWith('example.com'));
+// Opt in by preset ID so new local gateways and custom templates stay private by default.
+const publicProviderUrls = new Set(
+  ['openrouter', 'deepseek', 'groq', 'mistral'].map((id) => PROVIDER_PRESETS[id]!.provider.baseUrl),
+);
 export function memberProviderAllowed(provider: ApiProvider): boolean {
-  const extra = (process.env.COCOON_MEMBER_PROVIDER_URLS ?? '').split(',').map((url) => url.trim());
-  return [...publicPresets, ...extra].includes(provider.baseUrl);
+  if (publicProviderUrls.has(provider.baseUrl)) return true;
+  return !!process.env.COCOON_MEMBER_PROVIDER_URLS?.split(',').some((url) => url.trim() === provider.baseUrl);
 }
 
 const personal = new Set(['general', 'agents', 'workflows', 'providers', 'git', 'notifications']);
