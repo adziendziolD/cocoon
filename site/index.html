@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>CoCoon – AI coding agents in isolated sandboxes on your own server</title>
-  <meta name="description" content="CoCoon is a self-hosted control center for AI coding agents (Claude Code, Codex, OpenCode, …): isolated sandboxes, a multi-agent cockpit, a task board, network control and a credential proxy." />
+  <meta name="description" content="CoCoon is a self-hosted cockpit for coding agents. Run Claude Code and Codex in isolated sandboxes, import Jira Cloud issues and share tasks across personal spaces." />
   <meta property="og:title" content="CoCoon – AI coding agents in isolated sandboxes" />
   <meta property="og:description" content="Self-hosted control center for Claude Code, Codex and other coding agents." />
   <meta property="og:image" content="assets/cockpit-dark.webp" />
@@ -61,6 +61,7 @@
     .hero-shot { margin: 56px auto 0; max-width: 1120px; }
 
     .frame { border-radius: var(--radius); overflow: hidden; border: 1px solid var(--line); background: var(--surface); box-shadow: var(--shadow); cursor: zoom-in; }
+    button.frame { padding: 0; }
     .frame .bar { display: flex; gap: 6px; padding: 10px 14px; border-bottom: 1px solid var(--line); background: var(--surface-2); }
     .frame .bar i { width: 10px; height: 10px; border-radius: 50%; background: #e5484d; }
     .frame .bar i:nth-child(2) { background: #f5a524; } .frame .bar i:nth-child(3) { background: #30a46c; }
@@ -74,6 +75,7 @@
     .center .sub { margin: 0 auto; }
 
     .feature { display: grid; grid-template-columns: 5fr 7fr; gap: 56px; align-items: center; padding: 44px 0; }
+    .feature[id] { scroll-margin-top: 64px; }
     .feature.flip { grid-template-columns: 7fr 5fr; }
     .feature.flip .text { order: 2; }
     .feature ul { padding: 0; margin: 18px 0 0; list-style: none; display: grid; gap: 10px; }
@@ -222,6 +224,36 @@
             </ul>
           </div>
           <div class="frame" data-zoom="assets/tasks.webp"><img src="assets/tasks.webp" loading="lazy" width="1800" height="1125" alt="Task board with backlog, ready, running, review and done columns" /></div>
+        </div>
+
+        <div class="feature" id="jira-import">
+          <div class="text">
+            <div class="eyebrow">Jira Cloud</div>
+            <h2><span lang="en">From issue to backlog</span><span lang="de">Vom Ticket ins Backlog</span></h2>
+            <p class="sub"><span lang="en">Connect your Jira Cloud account and import up to 25 issues at a time. They land in your backlog unless you send them straight to the queue.</span><span lang="de">Verbinde dein Jira-Cloud-Konto und importiere bis zu 25 Vorgänge auf einmal. Sie landen im Backlog oder auf Wunsch direkt in der Warteschlange.</span></p>
+            <ul>
+              <li><span lang="en">Start with issues assigned to you or <b>search by key or JQL</b></span><span lang="de">Wähle dir zugewiesene Vorgänge aus oder <b>suche per Schlüssel oder JQL</b></span></li>
+              <li><span lang="en">Each task includes the <b>title, description, priority and a link</b> to the original issue</span><span lang="de">Jede Aufgabe enthält <b>Titel, Beschreibung, Priorität und einen Link</b> zum Original</span></li>
+              <li><span lang="en">CoCoon <b>skips duplicates</b> in the same workspace and leaves Jira unchanged</span><span lang="de">CoCoon <b>überspringt Duplikate</b> im selben Workspace und ändert nichts in Jira</span></li>
+            </ul>
+          </div>
+          <button type="button" class="frame" lang="en" data-zoom="assets/jira-import.webp"><img src="assets/jira-import.webp" loading="lazy" width="1800" height="1125" alt="Jira Cloud import with two issues selected for the Webshop backlog and one already imported" /></button>
+          <button type="button" class="frame" lang="de" data-zoom="assets/jira-import-de.webp"><img src="assets/jira-import-de.webp" loading="lazy" width="1800" height="1125" alt="Jira-Import mit zwei ausgewählten Vorgängen für das Webshop-Backlog und einem bereits importierten Vorgang" /></button>
+        </div>
+
+        <div class="feature flip" id="personal-spaces">
+          <div class="text">
+            <div class="eyebrow"><span lang="en">Personal spaces</span><span lang="de">Persönliche Bereiche</span></div>
+            <h2><span lang="en">Choose which tasks to share</span><span lang="de">Aufgaben gezielt freigeben</span></h2>
+            <p class="sub"><span lang="en">Each account has its own workspaces, credentials, agents and sandboxes. Enter a teammate’s username to share an individual task.</span><span lang="de">Jedes Konto hat eigene Workspaces, Zugangsdaten, Agenten und Sandboxes. Über den Benutzernamen teilst du einzelne Aufgaben im Team.</span></p>
+            <ul>
+              <li><span lang="en"><b>Read-only access</b> to the title, description, priority and current status</span><span lang="de"><b>Lesezugriff</b> auf Titel, Beschreibung, Priorität und aktuellen Status</span></li>
+              <li><span lang="en">Recipients can <b>copy the task to their own backlog</b> without starting an agent</span><span lang="de">Wer die Aufgabe erhält, kann sie <b>ins eigene Backlog kopieren</b>, ohne einen Agenten zu starten</span></li>
+              <li><span lang="en"><b>Revoke access</b> at any time. Recipients keep their copies.</span><span lang="de">Du kannst die <b>Freigabe jederzeit widerrufen</b>. Bestehende Kopien bleiben erhalten.</span></li>
+            </ul>
+          </div>
+          <button type="button" class="frame" lang="en" data-zoom="assets/shared-tasks.webp"><img src="assets/shared-tasks.webp" loading="lazy" width="1800" height="1125" alt="Shared with me above the task board, with two read-only tasks and a button to copy each one to the Webshop backlog" /></button>
+          <button type="button" class="frame" lang="de" data-zoom="assets/shared-tasks-de.webp"><img src="assets/shared-tasks-de.webp" loading="lazy" width="1800" height="1125" alt="Zwei Aufgaben unter „Für mich freigegeben“ mit der Option, sie ins eigene Webshop-Backlog zu kopieren" /></button>
         </div>
 
         <div class="feature">
