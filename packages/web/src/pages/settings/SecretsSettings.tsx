@@ -10,6 +10,7 @@ import { useSaveSecret } from '../../api/useSaveSecret';
 import { Badge } from '../../components/Badge';
 import { Button } from '../../components/Button';
 import { Card, CardHeader } from '../../components/Card';
+import { JiraSettings } from '../../components/tasks/JiraImport';
 import { CodexLoginButton } from '../../components/CodexLoginDialog';
 import { ConfirmDialog, Dialog } from '../../components/Dialog';
 import { Field, Input } from '../../components/Field';
@@ -98,6 +99,8 @@ export function SecretsSettings() {
           </ul>
         )}
       </Card>
+
+      <JiraSettings />
 
       <Card>
         <CardHeader

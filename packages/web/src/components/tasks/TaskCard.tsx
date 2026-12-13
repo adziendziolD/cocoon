@@ -71,6 +71,7 @@ export function TaskCard({ task, allTasks, agent, settings, compact, showWorkspa
         <PriorityIcon priority={task.priority} className="mt-0.5" />
         <div className={cn('min-w-0 flex-1 font-medium text-fg', compact ? 'line-clamp-2 text-[13px]' : 'line-clamp-3 text-sm')}>
           {task.handle && <span className="mr-1.5 font-mono text-[11px] font-semibold text-fg-subtle">{task.handle}</span>}
+          {task.jira && <span className="mr-1.5 rounded bg-accent-soft px-1 py-0.5 font-mono text-[11px] text-accent">{task.jira.key}</span>}
           {task.title}
         </div>
         <span onClick={(e) => e.stopPropagation()} className="-mt-1 -mr-1">

@@ -99,8 +99,8 @@ export class TaskService {
 
   // ── commands ───────────────────────────────────────────────────────────────
 
-  /** `origin`: the GitHub issue the task was imported from, or the scheduled agent it is a run of. */
-  create(params: MethodParams<'task.create'>, origin: Pick<Task, 'issue' | 'scheduleId'> = {}): Task {
+  /** `origin`: the issue the task was imported from, or the scheduled agent it is a run of. */
+  create(params: MethodParams<'task.create'>, origin: Pick<Task, 'issue' | 'jira' | 'scheduleId'> = {}): Task {
     const workspace = this.workspaces.get(params.workspaceId);
     this.validate(workspace, params);
     const now = new Date().toISOString();
@@ -130,6 +130,7 @@ export class TaskService {
       fixRounds: 0,
       pullRequests: [],
       issue: origin.issue,
+      jira: origin.jira,
       scheduleId: origin.scheduleId,
       createdAt: now,
       updatedAt: now,

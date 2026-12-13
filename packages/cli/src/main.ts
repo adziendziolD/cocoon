@@ -331,6 +331,43 @@ workspaces.command('rm <workspaceId>').option('--delete-sandboxes').action(async
   print(await client().call('workspace.delete', { workspaceId, deleteSandboxes: Boolean(o.deleteSandboxes) })),
 );
 
+// Jira credentials only come from stdin. Never put API tokens in command arguments or shell history.
+const jira = program.command('jira').description('personal Jira Cloud connection and issue import');
+jira.command('status').action(async () => print(await client().call('jira.status')));
+jira.command('connect <site> <email>')
+  .description('verify and save a Jira Cloud connection, reading the API token from stdin')
+  .option('--classic', 'use an API token without scopes')
+  .action(async (site, email, options) => {
+    if (process.stdin.isTTY) throw new Error('pipe the Jira API token to stdin');
+    const c = client();
+    const previous = await c.call('jira.status');
+    print(await c.call('jira.configure', { site, email, scoped: !options.classic, token: (await readStdin()).trim(), previousId: previous?.id ?? null }));
+  });
+async function connectedJira() {
+  const c = client();
+  const connection = await c.call('jira.status');
+  if (!connection) throw new Error('connect Jira in Settings or use jira connect first');
+  return { c, connectionId: connection.id };
+}
+jira.command('disconnect').action(async () => {
+  const { c, connectionId } = await connectedJira();
+  print(await c.call('jira.disconnect', { connectionId }));
+});
+jira.command('search <workspaceId>')
+  .option('--jql <query>', 'JQL or a single issue key')
+  .option('--cursor <token>', 'nextPageToken returned by the previous search')
+  .action(async (workspaceId, options) => {
+    const { c, connectionId } = await connectedJira();
+    print(await c.call('jira.issues', { workspaceId, connectionId, jql: options.jql, nextPageToken: options.cursor }));
+  });
+jira.command('import <workspaceId> <issueIds...>')
+  .description('import numeric issue IDs returned by jira search')
+  .option('--queue', 'put issues in the queue, where auto-run can start them')
+  .action(async (workspaceId, issueIds, options) => {
+    const { c, connectionId } = await connectedJira();
+    print(await c.call('jira.import_issues', { workspaceId, connectionId, issueIds, status: options.queue ? 'queued' : 'backlog' }));
+  });
+
 const tasks = program.command('task').description('tasks on the board, run by agents or workflows');
 tasks.command('ls').option('--workspace <id>').action(async (o) => {
   const rows = await client().call('task.list', { workspaceId: o.workspace });

@@ -123,6 +123,38 @@ export const TaskIssue = z.object({
 });
 export type TaskIssue = z.infer<typeof TaskIssue>;
 
+// Numeric IDs survive Jira issue moves. The site disambiguates different Jira Cloud instances.
+export const JiraSite = z.string().trim().toLowerCase().max(100)
+  .regex(/^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.atlassian\.net\/?$/)
+  .transform((site) => site.endsWith('/') ? site.slice(0, -1) : site);
+export const JiraId = z.string().regex(/^[1-9][0-9]{0,19}$/);
+export const JiraSource = z.object({
+  site: JiraSite,
+  id: JiraId,
+  key: z.string().regex(/^[A-Z][A-Z0-9_]{0,126}-[0-9]{1,20}$/),
+});
+export type JiraSource = z.infer<typeof JiraSource>;
+export const jiraLink = ({ site, key }: JiraSource) => site + '/browse/' + key;
+
+export const JiraConnection = z.object({
+  id: z.uuid(),
+  site: JiraSite,
+  email: z.email().max(254),
+  scoped: z.boolean(),
+});
+export type JiraConnection = z.infer<typeof JiraConnection>;
+export const JiraIssue = JiraSource.extend({
+  title: z.string(),
+  description: z.string(),
+  status: z.string(),
+  type: z.string(),
+  priority: TaskPriority,
+  taskId: z.string().optional(),
+});
+export type JiraIssue = z.infer<typeof JiraIssue>;
+export const JIRA_DEFAULT_JQL = 'assignee = currentUser() AND resolution = Unresolved ORDER BY updated DESC';
+export const JIRA_PAGE_SIZE = 25;
+
 /** Open GitHub issue of a workspace repository, sorted into bugs and features. */
 export const GithubIssue = z.object({
   repo: z.string(),
@@ -258,6 +290,7 @@ export const Task = z.object({
   pullRequests: z.array(z.object({ repo: z.string(), url: z.string() })).default([]),
   /** Set when the task was imported from a GitHub issue. */
   issue: TaskIssue.optional(),
+  jira: JiraSource.optional(),
   /** Set when the task is a run of a scheduled agent. */
   scheduleId: z.string().optional(),
   /** Report the agent of a scheduled run left behind. */

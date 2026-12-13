@@ -19,6 +19,7 @@ import { ErrorState, LoadingState } from '../components/States';
 import { Tabs, type TabDef } from '../components/Tabs';
 import { AutomationBar } from '../components/tasks/AutomationBar';
 import { NewScheduleButton, ScheduleList } from '../components/schedules/ScheduleList';
+import { JiraImport } from '../components/tasks/JiraImport';
 import { TaskBoard } from '../components/tasks/TaskBoard';
 import { TaskStatusBadge } from '../components/tasks/TaskBits';
 import { useOpenTask } from '../components/tasks/useTaskActions';
@@ -106,6 +107,7 @@ export function WorkspaceDetailPage() {
             >
               {t('workspaceDetail.openCockpit')}
             </Button>
+            <JiraImport workspace={ws} />
             <Button variant="primary" icon={<Plus className="size-4" />} onClick={() => dialogs.task({ workspaceId: ws.id })}>
               {t('taskDialog.newTitle')}
             </Button>

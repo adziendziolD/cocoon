@@ -9,6 +9,7 @@ export const CocoonEvent = z.discriminatedUnion('type', [
   z.object({ type: z.literal('sandbox.deleted'), sandboxId: z.string() }),
   z.object({ type: z.literal('agent.updated'), agent: Agent }),
   z.object({ type: z.literal('agent.removed'), agentId: z.string(), sandboxId: z.string() }),
+  z.object({ type: z.literal('jira.changed') }),
   z.object({ type: z.literal('settings.updated'), settings: Settings }),
   z.object({
     type: z.literal('image.build'),

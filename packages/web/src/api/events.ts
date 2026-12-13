@@ -108,6 +108,9 @@ export function applyEvent(qc: QueryClient, event: CocoonEvent): void {
       void qc.invalidateQueries({ queryKey: qk.sandboxes });
       break;
     }
+    case 'jira.changed':
+      void qc.invalidateQueries({ queryKey: qk.jiraConnection });
+      break;
     case 'task.shares_changed':
       void qc.invalidateQueries({ queryKey: qk.shares });
       break;
