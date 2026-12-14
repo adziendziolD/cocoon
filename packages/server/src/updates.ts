@@ -381,7 +381,8 @@ export class UpdateService {
         if (!parsed.success) return [];
         const tool = parsed.data;
         const { label, npm } = AGENT_TOOLS[tool];
-        const installed = versions?.[npm];
+        // A v1 toolbox has only the legacy package; report its version so the normal tools update replaces it with v2.
+        const installed = versions?.[npm] ?? (tool === 'opencode' ? versions?.['opencode-ai'] : undefined);
         return [
           latestNpmVersion(npm).then(
             (latest): ToolUpdateInfo => {

@@ -141,7 +141,7 @@ export type AgentTool = z.infer<typeof AgentTool>;
 export const AGENT_TOOLS: Record<AgentTool, { label: string; npm: string; bin: string }> = {
   'claude-code': { label: 'Claude Code', npm: '@anthropic-ai/claude-code', bin: 'claude' },
   codex: { label: 'OpenAI Codex', npm: '@openai/codex', bin: 'codex' },
-  opencode: { label: 'OpenCode', npm: 'opencode-ai', bin: 'opencode' },
+  opencode: { label: 'OpenCode', npm: '@opencode/cli', bin: 'opencode' },
   pi: { label: 'Pi', npm: '@earendil-works/pi-coding-agent', bin: 'pi' },
   'qwen-code': { label: 'Qwen Code', npm: '@qwen-code/qwen-code', bin: 'qwen' },
   gemini: { label: 'Gemini CLI', npm: '@google/gemini-cli', bin: 'gemini' },

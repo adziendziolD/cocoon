@@ -2,9 +2,9 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { baseImage, contextHash, LABEL_BASE, LABEL_CONTEXT } from './images.ts';
-import { assessImage, availableTargets, checkCocoon, checkUpdateTarget, compareVersions, verifyPolicyFromEnv } from './updates.ts';
+import { assessImage, availableTargets, checkCocoon, checkUpdateTarget, compareVersions, UpdateService, verifyPolicyFromEnv } from './updates.ts';
 
 describe('compareVersions', () => {
   it('compares numerically, not as text', () => {
@@ -64,6 +64,20 @@ describe('availableTargets', () => {
         images: [{ kind: 'sandbox', ref: 'me/custom', state: 'unknown', reason: 'custom' }],
       }),
     ).toEqual([]);
+  });
+});
+
+describe('OpenCode toolbox migration', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('offers a tools update for a v1 toolbox that only has the legacy package', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ version: '2.0.0' }), { status: 200 })));
+    const service = Object.create(UpdateService.prototype) as any;
+    service.store = { toolbox: () => ({ installedAt: '2026-01-01T00:00:00Z', tools: ['opencode'] }) };
+    service.images = { toolVersions: async () => ({ 'opencode-ai': '1.2.3' }) };
+
+    const [tool] = await service.checkTools();
+    expect(tool).toMatchObject({ tool: 'opencode', npm: '@opencode/cli', installed: '1.2.3', latest: '2.0.0', state: 'outdated' });
   });
 });
 
